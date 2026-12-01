@@ -17,10 +17,11 @@ let pieceMarks=Object.create(null), markTarget=null, markAnchor=null;
 let historyRequest=0;
 let learning=createLearningProfile();
 const archivedGames=new Map();
+let archiveFailure=null;
 let finalization=Promise.resolve(), learningGeneration=0, restoringExperience=false;
 let initializing=true;
 document.body.inert=true;
-let sessionSaveFailed=false, messageText=$('#message').textContent, messageError=false;
+let sessionSaveFailed=false, lastSavedSession=null, messageText=$('#message').textContent, messageError=false;
 try{learning=sanitizeProfile(JSON.parse(localStorage.getItem(LEARNING)));}catch{}
 const pos = i => i>=60?[i===60?150:350,332]:[50+(i%5)*100, 38+Math.floor(i/5)*50+(i>=30?38:0)];
 const coord = i => i>=60?(i===60?'左山界':'右山界'):`${'ABCDE'[i%5]}${12-Math.floor(i/5)}`;
@@ -28,6 +29,13 @@ const count = (board,side) => board.filter(p=>p?.side===side).length;
 
 function renderMessage(){
   const box=$('#message');box.textContent=messageText;box.classList.toggle('error',messageError||sessionSaveFailed);
+  if(archiveFailure?.gameId===game?.gameId&&game?.result){
+    const warning=document.createElement('div');warning.id='archive-save-warning';warning.setAttribute('role','alert');
+    warning.textContent='这局棋谱尚未保存，已保留终局。保存成功后才能开始新局。';
+    const retry=document.createElement('button');retry.id='retry-archive-save';retry.className='quiet';retry.textContent='重试保存';
+    retry.onclick=event=>{event.stopPropagation();const finishedGame=game;retry.disabled=true;archiveFinishedGame(finishedGame,difficulty).then(result=>{if(game===finishedGame&&result?.ok)message('棋谱已保存，可以开始新局。');});};
+    warning.append(retry);box.append(warning);box.classList.add('error');
+  }
   if(!sessionSaveFailed)return;
   const warning=document.createElement('div');warning.id='session-save-warning';warning.setAttribute('role','alert');
   warning.textContent='当前进度尚未保存。可以继续下棋，但关闭后可能丢失。';
@@ -37,13 +45,14 @@ function renderMessage(){
 }
 function message(text,error=false) { messageText=text;messageError=error;renderMessage(); }
 function publicEnemyIds(){const ids=game?revealedEngineerIds(game):new Set();if(game?.revealedFlags?.ai){const flag=game.board.find(p=>p?.side==='ai'&&p.type==='flag');if(flag)ids.add(flag.id);}return ids;}
+function sessionSnapshot(){return JSON.stringify({version:1,setup,game,difficulty,marks:pieceMarks});}
 function persist(){
   if(initializing)return false;
   pieceMarks=sanitizeMarks(pieceMarks,game?.board,publicEnemyIds());
-  try{localStorage.setItem(STORE,JSON.stringify({version:1,setup,game,difficulty,marks:pieceMarks}));sessionSaveFailed=false;renderMessage();return true;}
+  try{const snapshot=sessionSnapshot();localStorage.setItem(STORE,snapshot);lastSavedSession=snapshot;sessionSaveFailed=false;renderMessage();return true;}
   catch{sessionSaveFailed=true;renderMessage();return false;}
 }
-function restore(){try{const data=JSON.parse(localStorage.getItem(STORE));if(data?.version!==1)return;if(Array.isArray(data.setup)&&data.setup.length===60)setup=data.setup;if(data.game?.board?.length===62 && Array.isArray(data.game.history))game=data.game;if(names[data.difficulty])difficulty=data.difficulty;pieceMarks=sanitizeMarks(data.marks,game?.board,publicEnemyIds());}catch{message('未能恢复上次对局，已重新准备棋盘。');}}
+function restore(){try{const raw=localStorage.getItem(STORE),data=JSON.parse(raw);if(data?.version!==1)return;if(Array.isArray(data.setup)&&data.setup.length===60)setup=data.setup;if(data.game?.board?.length===62 && Array.isArray(data.game.history))game=data.game;if(names[data.difficulty])difficulty=data.difficulty;pieceMarks=sanitizeMarks(data.marks,game?.board,publicEnemyIds());lastSavedSession=raw;}catch{message('未能恢复上次对局，已重新准备棋盘。');}}
 
 function closeMarkMenu(restoreFocus=false){const anchor=markAnchor;markTarget=null;markAnchor=null;$('#mark-menu').classList.add('hidden');if(restoreFocus)anchor?.focus();}
 function openMarkMenu(index,event){
@@ -103,8 +112,12 @@ function archiveFinishedGame(finishedGame,level){
   const generation=learningGeneration;
   const pending=window.junqiArchive.save({game:finishedGame,difficulty:level,finishedAt:finishedGame.finishedAt})
     .catch(error=>({ok:false,error:error.message})).then(result=>{
-      if(!result.ok){archivedGames.delete(finishedGame.gameId);message('棋谱保存失败：'+result.error,true);}
-      else if(result.learning&&generation===learningGeneration){
+      if(!result.ok){archivedGames.delete(finishedGame.gameId);archiveFailure={gameId:finishedGame.gameId,error:result.error};message('棋谱保存失败，请重试。',true);}
+      else {
+        if(archiveFailure?.gameId===finishedGame.gameId)archiveFailure=null;
+        renderMessage();
+      }
+      if(result.ok&&result.learning&&generation===learningGeneration){
         acceptSavedLearning(result.learning);
         if(result.learning.ok===false)archivedGames.delete(finishedGame.gameId);
         render();
@@ -417,7 +430,16 @@ function begin(){
   message(firstTurn==='ai'?'本局电脑先手。':'本局你先手。');
   if(game.turn==='ai')startAI();
 }
-function reset(){if(initializing||restoringExperience)return;cancelAI();closeMarkMenu();pieceMarks=Object.create(null);stopReplay();clearBattleEffect($('#board'));replay=null;game=null;selected=null;reserve=null;render();persist();message('已返回布阵。可沿用刚才的阵型，或重新部署。');}
+async function reset(){
+  if(initializing||restoringExperience)return;
+  const previousGame=game;
+  if(previousGame?.result&&window.junqiArchive){
+    const saved=await archiveFinishedGame(previousGame,difficulty);
+    if(game!==previousGame||initializing||restoringExperience)return;
+    if(!saved?.ok){message('请先保存这局棋谱，再开始新局。',true);return;}
+  }
+  cancelAI();closeMarkMenu();pieceMarks=Object.create(null);stopReplay();clearBattleEffect($('#board'));replay=null;game=null;selected=null;reserve=null;archiveFailure=null;render();persist();message('已返回布阵。可沿用刚才的阵型，或重新部署。');
+}
 function confirmAction(title,text,action){$('#confirm-title').textContent=title;$('#confirm-text').textContent=text;$('#confirm-dialog').showModal();$('#confirm-ok').onclick=()=>{$('#confirm-dialog').close();action();};}
 $('#confirm-cancel').onclick=()=>$('#confirm-dialog').close();
 $('#rules-btn').onclick=()=>$('#rules-dialog').showModal();$('#settings-btn').onclick=()=>$('#settings-dialog').showModal();document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>button.dataset.close==='history-dialog'?closeHistory():document.getElementById(button.dataset.close).close());
@@ -504,7 +526,10 @@ $('#import-experience').onclick=async()=>{
     })();
   });
 };
-window.addEventListener('beforeunload',persist);
+window.addEventListener('beforeunload',event=>{
+  if(initializing)return;
+  if(!persist()&&sessionSnapshot()!==lastSavedSession){event.preventDefault();event.returnValue=false;}
+});
 $('#battle-log').addEventListener('scroll',updateLogFollow);
 $('#log-latest').onclick=()=>{const log=$('#battle-log');log.scrollTop=log.scrollHeight;updateLogFollow();};
 window.junqiApp?.version().then(version=>{if(version)$('#app-version').textContent=`军棋 · 暗战 ${version}`;}).catch(()=>{});

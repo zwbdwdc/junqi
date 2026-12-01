@@ -211,6 +211,16 @@ app.whenReady().then(() => {
   trustedContentsId = win.webContents.id;
   win.webContents.on('render-process-gone', (event, details) =>
     recordDiagnostic('renderer-failed', { ok:false, error:details.reason }));
+  win.webContents.on('will-prevent-unload', event => {
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'warning', title: '进度尚未保存',
+      message: '当前进度尚未保存。',
+      detail: '返回游戏重试保存，或退出并放弃未保存的内容。',
+      buttons: ['返回游戏', '仍然退出'], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    if (choice === 1) event.preventDefault();
+    else { quitting = false; quitAllowed = false; }
+  });
   win.once('ready-to-show', () => { win.show(); win.focus(); });
   win.webContents.on('did-finish-load', () => { win.show(); });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
