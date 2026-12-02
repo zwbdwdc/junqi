@@ -127,12 +127,19 @@ test('recorded equal-command positions retain a legal answer to every public com
 });
 
 test('ordinary play offers multiple moves only inside the searched quality and safety envelope',()=>{
+ // Compare styles after equal completed search work. A wall-clock cutoff can
+ // otherwise compare different search depths as concurrent tests compete for CPU.
+ const fixedStyleSearch={clock:()=>0,nodeLimit:1000000,maxDepth:4};
  let varied=0;
  for(let setup=113;setup<=116;setup++){
   const rng=seeded(setup),g=createGame(randomLayout('human',rng),randomLayout('ai',rng));
   const obs=makeObservation(g,'ai'),choices=new Set();
+  let searchedNodes;
   for(let seed=1;seed<=8;seed++){
-   const move=chooseMove(obs,'professional',seeded(44),null,context(seed));
+   const move=chooseMove(obs,'professional',seeded(44),null,context(seed),fixedStyleSearch);
+   assert.equal(move.info.searchDepth,4);assert.equal(move.info.diagnostics.searchAborted,false);
+   searchedNodes??=move.info.searchedNodes;
+   assert.equal(move.info.searchedNodes,searchedNodes,'styles must compare the same completed search work');
    assert.ok(legalMoves(obs.board,move.from).includes(move.to));assert.ok(move.info.diagnostics.selectionGap<=5);
    assert.equal(move.info.diagnostics.provenWin,false);choices.add(`${move.from}:${move.to}`);
   }

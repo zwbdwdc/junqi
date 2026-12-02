@@ -65,3 +65,5 @@
   .difficulty button{padding:8px 0}.reserve-piece{padding:7px 3px}.setup-help{margin:6px 0}
   .message{padding:8px 10px}
 }
+
+.layout-actions{gap:4px}.layout-actions .quiet{padding:7px 3px;white-space:nowrap}

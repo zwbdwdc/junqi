@@ -13,6 +13,20 @@ const descriptions = { professional:'攻守均衡。', hell:'推演更深，思�
 const STORE='junqi-session-v2', LAYOUT='junqi-layout-v1', LEARNING='junqi-learning-v1';
 let setup=randomLayout('human'), game=null, difficulty='professional', selected=null, reserve=null, thinking=false, worker=null, requestId=0;
 let pointerDrag=null, canceledPointer=false, suppressClick=false, replay=null, replayTimer=null;
+const setupPast=[], setupFuture=[];
+const copySetup=()=>setup.map(piece=>piece?{...piece}:null);
+function editSetup(change){
+  const before=copySetup();change();
+  if(JSON.stringify(before)===JSON.stringify(setup))return;
+  setupPast.push(before);if(setupPast.length>50)setupPast.shift();setupFuture.length=0;
+}
+function travelSetup(redo=false){
+  if(initializing||restoringExperience||game||replay)return;
+  const source=redo?setupFuture:setupPast,destination=redo?setupPast:setupFuture;
+  if(!source.length)return;
+  destination.push(copySetup());setup=source.pop();cancelPointerDrag();selected=null;reserve=null;
+  render();persist();message(redo?'已重做布阵调整。':'已撤销布阵调整。');
+}
 let pieceMarks=Object.create(null), markTarget=null, markAnchor=null;
 let historyRequest=0;
 let learning=createLearningProfile();
@@ -216,7 +230,7 @@ function drawRoutes(){
     const [x,y]=pos(i);cell.style.left=`${x/5}%`;cell.style.top=`${y/6.65}%`;
     cell.addEventListener('click',()=>clickCell(i));
     cell.addEventListener('pointerdown',event=>{const piece=(game?.board||setup)[i];if(!replay&&event.button===0&&piece?.side==='human'&&!thinking&&!game?.result)pointerDrag={from:i,x:event.clientX,y:event.clientY,active:false};});
-    cell.addEventListener('contextmenu',event=>{event.preventDefault();if(!replay&&!game&&setup[i]?.side==='human'){setup[i]=null;selected=null;render();persist();message('棋子已收回棋盒。');}else openMarkMenu(i,event);});
+    cell.addEventListener('contextmenu',event=>{event.preventDefault();if(!replay&&!game&&setup[i]?.side==='human'){editSetup(()=>{setup[i]=null;});selected=null;render();persist();message('棋子已收回棋盒。');}else openMarkMenu(i,event);});
     $('#stations').append(cell);
   }
 }
@@ -243,6 +257,8 @@ function render(skipArsenal=false){
     cell.title=`${coord(i)}${isCamp(i)?' · 行营':isHQ(i)?' · 大本营':isMountain(i)?' · 工兵入山受保护':''}`;
   }
   $('#setup-panel').classList.toggle('hidden',!!game||!!replay);$('#play-panel').classList.toggle('hidden',!game||!!replay);$('#replay-panel').classList.toggle('hidden',!replay);
+  $('#undo-setup').disabled=initializing||restoringExperience||!!game||!!replay||!setupPast.length;
+  $('#redo-setup').disabled=initializing||restoringExperience||!!game||!!replay||!setupFuture.length;
   $('#history-btn').disabled=!!game&&!game.result;$('#history-btn').title=game&&!game.result?'本局结束后可查看历史棋谱':'历史棋谱';
   $('#learning-count').textContent=`累计 ${learning.games} 局`;
   $('#import-experience').disabled=restoringExperience||!!game&&!game.result;
@@ -326,13 +342,13 @@ function clickCell(i){
     if(reserve){
       if(setup[i]){message('这个位置已有棋子，请选空位或先收回原棋子。',true);return;}
       if(!canPlace(reserve,'human',i)){message(restriction(reserve),true);return;}
-      const type=reserve;setup[i]={id:crypto.randomUUID(),side:'human',type,origin:i,moved:false};
+      const type=reserve;editSetup(()=>{setup[i]={id:crypto.randomUUID(),side:'human',type,origin:i,moved:false};});
       if(setup.filter(p=>p?.type===type).length>=TYPES[type].count)reserve=null;
       render();persist();message(`已放置${TYPES[type].name}。`);return;
     }
     if(selected===i){selected=null;render();return;}
     if(selected!==null){
-      if(canSwap(selected,i)){const other=setup[i];setup[i]=setup[selected];setup[selected]=other;setup[i].origin=i;if(other)other.origin=selected;selected=null;render();persist();message('阵型已调整。');return;}
+      if(canSwap(selected,i)){editSetup(()=>{const other=setup[i];setup[i]=setup[selected];setup[selected]=other;setup[i].origin=i;if(other)other.origin=selected;});selected=null;render();persist();message('阵型已调整。');return;}
       message(restriction(setup[selected].type),true);if(setup[i])selected=i;render();return;
     }
     if(setup[i]){selected=i;render();message('点击高亮位置换位或移动；右键可把棋子收回棋盒。');}else message('先从右侧棋盒选择棋子，再点击位置。');
@@ -424,6 +440,7 @@ function begin(){
   const firstTurn=drawFirstTurn();
   cancelAI();closeMarkMenu();pieceMarks=Object.create(null);
   game=createGame(setup,createAILayout(difficulty),{engineerMountains:true,firstTurn});
+  setupPast.length=0;setupFuture.length=0;
   game.gameId=crypto.randomUUID();game.startedAt=new Date().toISOString();
   game.aiContext=createAIContext(crypto.getRandomValues(new Uint32Array(1))[0]);game.aiDecisions=[];
   selected=null;reserve=null;render();persist();
@@ -445,10 +462,11 @@ $('#confirm-cancel').onclick=()=>$('#confirm-dialog').close();
 $('#rules-btn').onclick=()=>$('#rules-dialog').showModal();$('#settings-btn').onclick=()=>$('#settings-dialog').showModal();document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>button.dataset.close==='history-dialog'?closeHistory():document.getElementById(button.dataset.close).close());
 $('#history-btn').onclick=openHistory;
 $('#new-btn').onclick=()=>game&&!game.result?confirmAction('开始新对局','当前对局将结束，返回布阵。',reset):reset();
-$('#random-btn').onclick=()=>{setup=randomLayout('human');selected=null;reserve=null;render();persist();message('已生成合法阵型，可以继续拖动调整。');};
-$('#clear-btn').onclick=()=>{setup=Array(60).fill(null);selected=null;reserve=null;render();persist();message('棋盘已清空。先选棋盒中的棋子，再选择位置部署。');};
+$('#random-btn').onclick=()=>{editSetup(()=>{setup=randomLayout('human');});selected=null;reserve=null;render();persist();message('已生成合法阵型，可以继续拖动调整。');};
+$('#clear-btn').onclick=()=>{editSetup(()=>{setup=Array(60).fill(null);});selected=null;reserve=null;render();persist();message('棋盘已清空。先选棋盒中的棋子，再选择位置部署。');};
+$('#undo-setup').onclick=()=>travelSetup();$('#redo-setup').onclick=()=>travelSetup(true);
 $('#save-layout').onclick=()=>{if(validateLayout(setup,'human').length){message('请先完成合法的 25 枚棋子布阵，再保存。',true);return;}try{localStorage.setItem(LAYOUT,JSON.stringify(setup));render();message('阵型已保存在本机。');}catch{message('保存失败，本机存储不可用。',true);}};
-$('#load-layout').onclick=()=>{try{const data=JSON.parse(localStorage.getItem(LAYOUT));if(!Array.isArray(data)||data.length!==60||validateLayout(data,'human').length)throw new Error();setup=data;selected=null;reserve=null;render();persist();message('已载入保存的阵型。');}catch{message('没有可用的已保存阵型。',true);}};
+$('#load-layout').onclick=()=>{try{const data=JSON.parse(localStorage.getItem(LAYOUT));if(!Array.isArray(data)||data.length!==60||validateLayout(data,'human').length)throw new Error();editSetup(()=>{setup=data;});selected=null;reserve=null;render();persist();message('已载入保存的阵型。');}catch{message('没有可用的已保存阵型。',true);}};
 document.querySelectorAll('[data-level]').forEach(button=>button.onclick=()=>{if(game)return;difficulty=button.dataset.level;render();persist();});
 $('#start-btn').onclick=begin;$('#again-btn').onclick=reset;
 $('#replay-btn').onclick=()=>enterReplay();$('#replay-exit').onclick=leaveReplay;$('#replay-again').onclick=reset;
@@ -457,6 +475,12 @@ $('#replay-next').onclick=()=>{stopReplay();replayAt(replay.index+1);};$('#repla
 $('#replay-play').onclick=toggleReplayPlay;$('#replay-range').oninput=event=>{stopReplay();replayAt(Number(event.target.value));};
 $('#resign-btn').onclick=()=>confirmAction('确认认输','认输后本局结束，电脑获胜。',()=>finishByResignation('human'));
 window.addEventListener('keydown',event=>{
+  if(!event.defaultPrevented&&(event.ctrlKey||event.metaKey)&&!event.altKey&&!game&&!replay&&!document.querySelector('dialog[open]')){
+    const target=event.target,key=event.key.toLowerCase();
+    if(!target.closest?.('input,select,textarea')&&!target.isContentEditable&&(key==='z'||key==='y')){
+      event.preventDefault();travelSetup(key==='y'||event.shiftKey);return;
+    }
+  }
   if(event.defaultPrevented||event.ctrlKey||event.altKey||event.metaKey)return;
   if(markTarget&&event.key==='Escape'){event.preventDefault();closeMarkMenu(true);return;}
   if(replay&&!document.querySelector('dialog[open]')){

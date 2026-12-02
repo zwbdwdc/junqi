@@ -10,8 +10,10 @@ const runtime = Object.freeze({ appVersion: require('./package.json').version,
   electronVersion: process.versions.electron, launchId: randomUUID() });
 protocol.registerSchemesAsPrivileged([{ scheme: 'junqi', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 app.setName('军棋·暗战');
-// Stable across portable executable locations and version upgrades.
-app.setPath('userData', path.join(app.getPath('appData'), '军棋·暗战'));
+// Stable across portable locations and upgrades; an explicit Chromium profile
+// switch can isolate a separate run without touching the player's data.
+if (!app.commandLine.getSwitchValue('user-data-dir'))
+  app.setPath('userData', path.join(app.getPath('appData'), '军棋·暗战'));
 app.userAgentFallback = 'JunqiDesktop/1.0';
 let storePromise, archivePromise, recoveryPromise, trustedContentsId = null, quitAllowed = false, quitting = false;
 let profileQueue = Promise.resolve();
