@@ -47,9 +47,9 @@ exports.run=async({win})=>{
     await click('#redo-setup');assert.equal((await setup()).filter(Boolean).length,0);
     await click('#clear-btn');await click('#undo-setup');assert.deepEqual(await setup(),original);
     mark('clear can be undone and redone; repeated clear does not consume history');
-    await click('#save-layout');await click('#random-btn');const random=await setup();assert.notDeepEqual(random,original);
-    await click('#load-layout');assert.deepEqual(await setup(),original);await click('#undo-setup');assert.deepEqual(await setup(),random);
-    await click('#redo-setup');assert.deepEqual(await setup(),original);await click('#load-layout');await click('#undo-setup');assert.deepEqual(await setup(),random);
+    await click('#save-layout');await click('#layout-add');await click('#layout-dialog [data-close]');await click('#random-btn');const random=await setup();assert.notDeepEqual(random,original);
+    await click('#load-layout');await click('#layout-load');assert.deepEqual(await setup(),original);await click('#undo-setup');assert.deepEqual(await setup(),random);
+    await click('#redo-setup');assert.deepEqual(await setup(),original);await click('#load-layout');await click('#layout-load');await click('#undo-setup');assert.deepEqual(await setup(),random);
     mark('random and load are reversible; loading the identical formation does not add a step');
     await click('#redo-setup');
     const pair=await run("(async()=>{const {canPlace}=await import('./engine.js');const b=JSON.parse(localStorage.getItem('junqi-session-v2')).setup;for(let a=30;a<60;a++)for(let z=30;z<60;z++)if(a!==z&&b[a]&&b[z]&&b[a].type!==b[z].type&&canPlace(b[a].type,'human',z)&&canPlace(b[z].type,'human',a))return[a,z];throw Error('No pair')})()");

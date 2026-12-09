@@ -71,7 +71,11 @@ exports.run=async({win})=>{
     checks.push({name:'Space on the play button toggles once and pauses the real playback timer',ok:true});
     await run("document.activeElement.blur()");await key('Space');assert.equal(await run("document.querySelector('#replay-play').textContent"),'暂停');
     await key('Space');assert.equal(await run("document.querySelector('#replay-play').textContent"),'播放');
-    await key('Right');assert.equal(await step(),paused+1);await key('Left');assert.equal(await step(),paused);
+    // Native input and IPC may span a playback tick before the second Space.
+    // Assert single-step arrows relative to the now-paused board, not the board
+    // from before playback was started again.
+    const shortcutStart=await step();assert.ok(shortcutStart>=paused);
+    await key('Right');assert.equal(await step(),shortcutStart+1);await key('Left');assert.equal(await step(),shortcutStart);
     checks.push({name:'background Space and arrow replay shortcuts remain available',ok:true});
     await click('#replay-last');await key('Left');assert.equal(await step(),original.ply-1);
     await click('#replay-play');await wait(`Number(document.querySelector('#replay-range').value)===${original.ply}`);
@@ -88,6 +92,20 @@ exports.run=async({win})=>{
     await click('#rules-btn');await key('Right');assert.equal(await step(),37);
     await key('Escape');assert.equal(await run("document.querySelector('dialog[open]')===null"),true);
     checks.push({name:'open dialogs retain their keyboard behavior without changing replay',ok:true});
+    for(const kind of ['rules','settings']){
+      await click('#replay-play');
+      assert.equal(await run("document.querySelector('#replay-play').textContent"),'暂停');
+      await click('#'+kind+'-btn');
+      assert.equal(await run(`document.querySelector('#${kind}-dialog').open`),true);
+      const coveredStep=await step();
+      assert.equal(await run("document.querySelector('#replay-play').textContent"),'播放');
+      await delay(2200);assert.equal(await step(),coveredStep,'covered replay must not keep advancing');
+      await key('Escape');
+      assert.equal(await run(`document.querySelector('#${kind}-dialog').open`),false);
+      assert.equal(await run("document.querySelector('#replay-play').textContent"),'播放');
+      await delay(1100);assert.equal(await step(),coveredStep,'closing a dialog must not silently restart playback');
+      checks.push({name:`opening ${kind} during playback pauses at the current step and closing it stays paused`,ok:true});
+    }
     for(const [width,height]of[[920,730],[1240,930]]){
       win.setContentSize(width,height);await delay(100);
       await focus('#replay-play');await key('Left');await key('Right');

@@ -30,7 +30,7 @@ app.whenReady().then(async()=>{
   await new Promise(r=>setTimeout(r,120));
   await run("document.querySelectorAll('.reserve-piece')[1].click();document.querySelector('[data-index=\"30\"]').click();");
   if(!await run("document.querySelector('#message').textContent.includes('后两排') && document.querySelector('#placed-count').textContent.includes('1 / 25')"))throw Error('Mine placement restriction failed');
-  await run("document.querySelector('#random-btn').click();document.querySelector('[data-level=\"hell\"]').click();document.querySelector('#save-layout').click();");
+  await run("document.querySelector('#random-btn').click();document.querySelector('[data-level=\"hell\"]').click();document.querySelector('#save-layout').click();document.querySelector('#layout-add').click();document.querySelector('#layout-dialog [data-close]').click();");
   if(!await run("document.querySelector('#placed-count').textContent.includes('25 / 25') && document.querySelector('#difficulty-caption').textContent.includes('地狱')"))throw Error('Random deployment or difficulty change failed');
   await new Promise(r=>setTimeout(r,200));
   await fs.writeFile(path.join(__dirname,'qa-setup.png'),(await win.webContents.capturePage()).toPNG());

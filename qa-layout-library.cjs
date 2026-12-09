@@ -1,0 +1,85 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),Module=require('node:module');
+const {randomUUID,createHash}=require('node:crypto');
+const {app}=require('electron');
+const appRoot=process.env.JUNQI_QA_ASAR||__dirname;
+const audit=require('./qa-package-binding.cjs').beginPackageBinding();
+const version=JSON.parse(fs.readFileSync(path.join(appRoot,'package.json'))).version;
+
+const output=process.env.JUNQI_LAYOUT_QA_OUTPUT||path.join(__dirname,'analysis/package-qa',version,process.env.JUNQI_QA_ASAR?'layout-library-packaged':'layout-library-source');
+const directory=path.join(__dirname,'research','qa-layout-library-'+randomUUID());fs.mkdirSync(output,{recursive:true});
+exports.run=async({win})=>{
+  const run=code=>win.webContents.executeJavaScript(code),delay=ms=>new Promise(r=>setTimeout(r,ms));
+  const wait=async code=>{for(let i=0;i<150;i++){if(await run(code))return;await delay(60);}throw Error('Timed out: '+code);};
+  const paint=new Promise(resolve=>win.once('ready-to-show',resolve));
+  const capture=async()=>{await paint;await win.webContents.capturePage();await delay(100);return win.webContents.capturePage();};
+  const point=selector=>run(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return{x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`);
+  const click=async selector=>{const p=await point(selector);for(const type of ['mouseDown','mouseUp'])win.webContents.sendInputEvent({type,...p,button:'left',clickCount:1});await delay(80);};
+  const key=async(keyCode,modifiers=[])=>{win.webContents.sendInputEvent({type:'keyDown',keyCode,modifiers});if(keyCode==='Enter')win.webContents.sendInputEvent({type:'char',keyCode:'\r',modifiers});win.webContents.sendInputEvent({type:'keyUp',keyCode,modifiers});await delay(80);};
+  const name=async value=>{await click('#layout-name');await key('a',['control']);await win.webContents.insertText(value);await delay(60);};
+  const raw=()=>run("localStorage.getItem('junqi-layout-library-v1')");
+  const session=()=>run("JSON.parse(localStorage.getItem('junqi-session-v2'))");
+  const items=async()=>JSON.parse(await raw()).items;
+  const select=id=>click(`.layout-entry[data-layout-id="${id}"]`);
+  const close=()=>click('#layout-dialog [data-close]');
+  const checks=[],mark=name=>checks.push({name,ok:true}),errors=[];
+  win.webContents.on('console-message',details=>{if(details.level==='error')errors.push(details.message);});
+  try{
+    await win.loadURL('junqi://game/index.html');await wait("!document.body.inert&&document.querySelectorAll('.cell').length===62");await paint;assert.equal(app.getPath('userData'),directory);
+    await click('#random-btn');const original=(await session()).setup,legacy=JSON.stringify(original);
+    await run(`localStorage.setItem('junqi-layout-v1',${JSON.stringify(legacy)})`);
+    await click('#load-layout');assert.equal(await run("document.querySelector('.layout-entry').textContent"),'原有阵型');
+    assert.equal(await run("document.querySelectorAll('#layout-preview .occupied').length"),25);assert.equal(await raw(),null);
+    await key('Escape');assert.equal(await run("document.querySelector('#layout-dialog').open"),false);
+    mark('legacy formation previews without destructive migration; native Escape closes dialog');
+    await click('#save-layout');await name('左路进攻');await key('Enter');
+    assert.equal((await items()).length,2);assert.equal((await items())[1].name,'左路进攻');assert.deepEqual((await items())[1].board,original);
+    assert.equal(await run("localStorage.getItem('junqi-layout-v1')"),legacy);await close();
+    mark('named save via Enter retains legacy and stores full current formation');
+    await click('#random-btn');const second=(await session()).setup;
+    await click('#save-layout');await name('右路接应');await click('#layout-add');const saved=await items(),secondId=saved[2].id;
+    const beforeDuplicate=await raw();await name('左路进攻');await click('#layout-add');assert.equal(await raw(),beforeDuplicate);
+    assert.match(await run("document.querySelector('#layout-notice').textContent"),/同名/);
+    mark('multiple formations coexist and duplicate name cannot silently overwrite');
+    await select('legacy');await name('中路守旗');await click('#layout-update');
+    assert.equal((await items())[0].name,'中路守旗');assert.deepEqual((await items())[0].board,second);
+    assert.deepEqual((await items())[1],saved[1]);assert.deepEqual((await items())[2],saved[2]);
+    assert.equal(await run("localStorage.getItem('junqi-layout-v1')"),legacy);
+    mark('explicit update changes only selected formation and preserves old legacy bytes');
+    await select(saved[1].id);assert.equal(await run("document.querySelector('#layout-preview-title').textContent"),'左路进攻');
+    const preview=await run("[...document.querySelectorAll('#layout-preview span')].map(e=>e.textContent)");
+    assert.deepEqual(preview,await run(`(async()=>{const {TYPES,isCamp,isHQ}=await import('./engine.js');const b=${JSON.stringify(original)};return b.slice(30).map((p,i)=>p?TYPES[p.type].name:isCamp(i+30)?'行营':isHQ(i+30)?'本营':'')})()`));
+    await click('#layout-load');assert.deepEqual((await session()).setup,original);await click('#undo-setup');assert.deepEqual((await session()).setup,second);
+    await click('#redo-setup');assert.deepEqual((await session()).setup,original);
+    mark('preview matches saved positions and loading is undoable with exact piece identities');
+    await click('#load-layout');await select(secondId);const beforeDelete=await raw();await click('#layout-delete');await click('#confirm-cancel');assert.equal(await raw(),beforeDelete);
+    await click('#layout-delete');await click('#confirm-ok');assert.equal((await items()).length,2);assert.equal((await items()).some(e=>e.id===secondId),false);
+    assert.deepEqual((await session()).setup,original);mark('delete requires confirmation and never changes current board');
+    await run("window.__layoutSet=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k==='junqi-layout-library-v1')throw new DOMException('quota','QuotaExceededError');return window.__layoutSet.call(this,k,v)};void 0");
+    const beforeFailedDelete=await raw();await click('#layout-delete');await click('#confirm-ok');assert.equal(await raw(),beforeFailedDelete);
+    assert.equal(await run("document.querySelectorAll('.layout-entry').length"),2);assert.match(await run("document.querySelector('#layout-notice').textContent"),/保存失败/);
+    await run('Storage.prototype.setItem=window.__layoutSet;void 0');mark('storage-full deletion keeps persisted entries and displayed selection');
+    for(const [width,height,label]of [[1240,930,'normal'],[920,730,'minimum']]){
+      win.setSize(width,height);await delay(200);await capture();
+      const geometry=await run("(()=>{const d=document.querySelector('#layout-dialog').getBoundingClientRect();return{width:innerWidth,height:innerHeight,left:d.left,right:d.right,top:d.top,bottom:d.bottom,overflow:document.documentElement.scrollWidth>innerWidth,controls:[...document.querySelectorAll('#layout-dialog input,#layout-dialog button')].filter(e=>e.offsetParent!==null).map(e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,scroll:e.scrollWidth,client:e.clientWidth}})}})()");
+      assert.equal(geometry.overflow,false);assert.ok(geometry.left>=0&&geometry.right<=geometry.width&&geometry.top>=0&&geometry.bottom<=geometry.height);
+      for(const c of geometry.controls){assert.ok(c.left>=geometry.left&&c.right<=geometry.right);assert.ok(c.scroll<=c.client+1);}
+      await run("document.querySelector('#layout-notice').textContent=''");fs.writeFileSync(path.join(output,'library-'+label+'.png'),(await capture()).toPNG());
+    }
+    mark('library, readable preview, text field and controls fit normal and minimum desktop windows');
+    await close();const persisted=await raw();await win.reload();await wait("!document.body.inert&&document.querySelectorAll('.cell').length===62");
+    assert.equal(await raw(),persisted);await click('#load-layout');assert.equal(await run("document.querySelectorAll('.layout-entry').length"),2);await close();
+    mark('reload retains all named formations');
+    await click('#clear-btn');await click('#save-layout');assert.equal(await run("document.querySelector('#layout-add').disabled"),true);
+    assert.equal(await run("document.querySelector('#layout-update').disabled"),true);await select(saved[1].id);assert.equal(await run("document.querySelector('#layout-load').disabled"),false);
+    await click('#layout-load');assert.deepEqual((await session()).setup,original);await click('#undo-setup');assert.equal((await session()).setup.filter(Boolean).length,0);
+    mark('incomplete setup cannot be saved but a library layout can restore it and be undone');
+    await run(`(async()=>{const m=await import('./layout-library.js');let s=m.readLayoutLibrary(localStorage);while(s.items.length<20)s=m.changeLayoutLibrary(localStorage,s,{type:'add',name:'阵型 '+s.items.length,board:${JSON.stringify(original)}});})()`);
+    await click('#load-layout');assert.equal(await run("document.querySelector('#layout-add').disabled"),true);assert.equal(await run("document.querySelectorAll('.layout-entry').length"),20);
+    await click('.layout-entry:last-child');await click('#layout-load');await click('#save-layout');await click('.layout-entry:last-child');assert.equal(await run("document.querySelector('#layout-update').disabled"),false);
+    mark('20-layout capacity blocks adding while selection, loading and explicit updates remain usable');
+    await close();assert.deepEqual(errors,[]);
+    const report={passed:true,checks,directory,packageBinding:audit.finish(),testSha256:createHash('sha256').update(fs.readFileSync(__filename)).digest('hex')};fs.writeFileSync(path.join(output,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({passed:true,checks:checks.length,output}));app.exit(0);
+  }catch(error){fs.writeFileSync(path.join(output,'failure.json'),JSON.stringify({passed:false,checks,error:error.stack,ui:await run("({active:document.activeElement?.outerHTML,notice:document.querySelector('#layout-notice').textContent,name:document.querySelector('#layout-name').value,open:document.querySelector('#layout-dialog').open})")},null,2));console.error(error.stack);app.exit(1);}
+};
+const source=fs.readFileSync(path.join(appRoot,'main.cjs'),'utf8').replace("app.setPath('userData', path.join(app.getPath('appData'), '军棋·暗战'));",`app.setPath('userData',${JSON.stringify(directory)});`).replace("win.once('ready-to-show', () => { win.show(); win.focus(); });",'').replace("win.webContents.on('did-finish-load', () => { win.show(); });",'').replace('sandbox: true, devTools:','sandbox: true, backgroundThrottling: false, devTools:').replace("win.loadURL('junqi://game/index.html');",`require(${JSON.stringify(__filename)}).run({win});`);
+const compiled=new Module(path.join(appRoot,'main.cjs'),module);compiled.filename=path.join(appRoot,'main.cjs');compiled.paths=Module._nodeModulePaths(appRoot);compiled._compile(source,compiled.filename);
