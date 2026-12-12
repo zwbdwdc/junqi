@@ -18,7 +18,12 @@ exports.run=async({win})=>{
   const [width,height,zoom]=currentScenario;
   const attempts=[];
   for(let attempt=0;attempt<4;attempt++){
-   if(attempt){win.webContents.setZoomFactor(zoom);win.setContentSize(width,height);await delay(100);}
+   if(attempt){
+    win.webContents.setZoomFactor(zoom);win.setContentSize(width,height);
+    // A hidden Windows surface may not composite after a zoom change until
+    // asked to paint. Still require the renderer's actual CSS viewport below.
+    win.webContents.invalidate();await win.webContents.capturePage();await delay(130);
+   }
    const renderer=await run('({viewport:[innerWidth,innerHeight],devicePixelRatio})');
    const actual={...renderer,contentSize:win.getContentSize(),bounds:win.getBounds(),zoom:win.webContents.getZoomFactor()};
    attempts.push(actual);
