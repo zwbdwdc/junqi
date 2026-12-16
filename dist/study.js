@@ -25,7 +25,7 @@ export function guideRoute(board, from, to) {
 }
 
 export function variationAt(game, index) {
-  if (!game?.result) throw new Error('对局结束后才能推演。');
+  if (!game?.result) throw new Error('对局结束后才能再战。');
   if (!Number.isInteger(index) || index < 0 || index > game.history.length) throw new Error('这一步不在棋谱中。');
   const layout = side => game.initial.slice(0, 60).map(p => p?.side === side ? p : null);
   let state = createGame(layout('human'), layout('ai'), { ...game.rules, firstTurn: game.firstTurn });

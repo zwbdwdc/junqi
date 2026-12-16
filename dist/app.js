@@ -11,6 +11,7 @@ import { createStudyPanel } from './study-panel.js';
 import { decorate } from './ornaments.js';
 import { OPENINGS, openingLayout, mirrorLayout } from './openings.js';
 import { guideRoute } from './study.js';
+import { installLandscape } from './mountain-scene.js';
 
 const $ = selector => document.querySelector(selector);
 const names = { professional:'职业', hell:'地狱' };
@@ -48,13 +49,18 @@ const coord = i => i>=60?(i===60?'左山界':'右山界'):`${'ABCDE'[i%5]}${12-M
 const count = (board,side) => board.filter(p=>p?.side===side).length;
 let previousMessage, battlesOnly=false;
 const study=createStudyPanel({
-  coord, refresh:()=>render(), notify:message, getReplay:()=>replay,
+  coord, refresh:()=>render(), notify:message, getReplay:()=>replay, eventText, closeMarkMenu,
   canOpen:()=>!initializing&&!restoringExperience&&!thinking&&!replay&&(!game||game.result||game.turn==='human'),
   onOpen(){
     previousMessage=[messageText,messageError];
+    if(replay){$('#replay-log').replaceChildren();replay.logButtons=null;replay.logIndex=null;}
+    if(game?.result){$('#battle-log').replaceChildren();delete $('#battle-log').dataset.signature;}
     stopReplay();cancelPointerDrag();closeMarkMenu();selected=reserve=null;
   },
-  onClose(){cancelPointerDrag();selected=reserve=null;message(...previousMessage);}
+  onClose(origin){
+    cancelPointerDrag();selected=reserve=null;message(...previousMessage);
+    if(origin==='history')void openHistory();
+  }
 });
 decorate(pos);
 for(const opening of OPENINGS){
@@ -92,7 +98,13 @@ function renderMessage(){
   warning.append(retry);box.append(warning);
 }
 function message(text,error=false) { messageText=text;messageError=error;renderMessage(); }
-function publicEnemyIds(){const ids=game?revealedEngineerIds(game):new Set();if(game?.revealedFlags?.ai){const flag=game.board.find(p=>p?.side==='ai'&&p.type==='flag');if(flag)ids.add(flag.id);}return ids;}
+function publicEnemyIds(state=game){
+  const ids=state?revealedEngineerIds(state):new Set();
+  if(state?.revealedFlags?.ai){const flag=state.board.find(p=>p?.side==='ai'&&p.type==='flag');if(flag)ids.add(flag.id);}
+  return ids;
+}
+function markingState(){return study.active?study.interactive?study.state:null:replay?null:game;}
+function markingNotes(){return study.rematch?study.marks:pieceMarks;}
 function sessionSnapshot(){return JSON.stringify({version:1,setup,game,difficulty,marks:pieceMarks});}
 function persist(){
   if(initializing)return false;
@@ -105,12 +117,12 @@ function restore(){try{const raw=localStorage.getItem(STORE),data=JSON.parse(raw
 function closeMarkMenu(restoreFocus=false){const anchor=markAnchor;markTarget=null;markAnchor=null;$('#mark-menu').classList.add('hidden');if(restoreFocus)anchor?.focus();}
 function openMarkMenu(index,event){
   closeMarkMenu();
-  const piece=game?.board[index];
-  if(study.active||replay||!game||game.result||piece?.side!=='ai'||publicEnemyIds().has(piece.id))return;
+  const state=markingState(),piece=state?.board[index],notes=markingNotes();
+  if(!state||state.result||piece?.side!=='ai'||publicEnemyIds(state).has(piece.id))return;
   markTarget=piece.id;markAnchor=$(`.cell[data-index="${index}"]`);
   const menu=$('#mark-menu');
-  menu.querySelectorAll('[data-mark]').forEach(button=>button.setAttribute('aria-pressed',String(pieceMarks[piece.id]===button.dataset.mark)));
-  $('#clear-mark').disabled=!pieceMarks[piece.id];
+  menu.querySelectorAll('[data-mark]').forEach(button=>button.setAttribute('aria-pressed',String(notes[piece.id]===button.dataset.mark)));
+  $('#clear-mark').disabled=!notes[piece.id];
   menu.classList.remove('hidden');
   const anchor=markAnchor.getBoundingClientRect(),rect=menu.getBoundingClientRect();
   const x=event.clientX||anchor.right,y=event.clientY||anchor.top;
@@ -119,11 +131,12 @@ function openMarkMenu(index,event){
   (menu.querySelector('[aria-pressed="true"]')||menu.querySelector('[data-mark]')).focus();
 }
 function setPieceMark(type){
-  if(!markTarget||!game||game.result||replay)return closeMarkMenu();
-  const piece=game.board.find(p=>p?.id===markTarget&&p.side==='ai');
-  if(!piece||publicEnemyIds().has(piece.id))return closeMarkMenu();
-  if(type)pieceMarks[piece.id]=type;else delete pieceMarks[piece.id];
-  closeMarkMenu(true);persist();render();
+  const state=markingState(),notes=markingNotes();
+  if(!markTarget||!state||state.result)return closeMarkMenu();
+  const piece=state.board.find(p=>p?.id===markTarget&&p.side==='ai');
+  if(!piece||publicEnemyIds(state).has(piece.id))return closeMarkMenu();
+  if(type)notes[piece.id]=type;else delete notes[piece.id];
+  closeMarkMenu(true);if(!study.rematch)persist();render();
   message(type?`已标记为“${TYPES[type].name}？”。`:'已清除标记。');
 }
 for(const [type,meta] of Object.entries(TYPES)){
@@ -193,15 +206,23 @@ async function openHistory(){
     const title=document.createElement('strong'),detail=document.createElement('span');
     title.textContent=`${names[item.difficulty]} · ${item.result.winner==='human'?'你赢了':item.result.winner==='ai'?'电脑获胜':'和棋'}`;
     detail.textContent=`${new Date(item.finishedAt).toLocaleString('zh-CN',{hour12:false})} · ${item.ply} 步`;
-    button.append(title,detail);button.onclick=async()=>{
+    const row=document.createElement('div'),retry=document.createElement('button');
+    row.className='history-row';retry.className='secondary history-rematch';retry.textContent='暗棋再战';
+    retry.setAttribute('aria-label',detail.textContent+'，暗棋再战');
+    button.append(title,detail);
+    async function openRecord(challenge){
       const selection=++historyRequest;
-      button.disabled=true;
+      button.disabled=retry.disabled=true;
       const loaded=await window.junqiArchive.load(item.id).catch(error=>({ok:false,error:error.message}));
-      button.disabled=false;
+      button.disabled=retry.disabled=false;
       if(selection!==historyRequest||!$('#history-dialog').open)return;
       if(!loaded.ok){empty.textContent='棋谱无法打开：'+loaded.error;return;}
-      closeHistory();enterReplay(loaded.record.game,loaded.record.difficulty);
-    };list.append(button);
+      closeHistory();
+      if(challenge)study.startRematch(loaded.record.game,loaded.record.difficulty,null,'history');
+      else enterReplay(loaded.record.game,loaded.record.difficulty);
+    }
+    button.onclick=()=>openRecord(false);retry.onclick=()=>openRecord(true);
+    row.append(button,retry);list.append(row);
   }
 }
 async function saveExperience(){
@@ -274,16 +295,18 @@ function drawRoutes(){
       const allowed=study.active?study.selectable(i):!replay&&(game?.board||setup)[i]?.side==='human'&&!thinking&&!game?.result;
       if(event.button===0&&allowed)pointerDrag={from:i,x:event.clientX,y:event.clientY,active:false};
     });
-    cell.addEventListener('contextmenu',event=>{event.preventDefault();if(study.active)return;if(!replay&&!game&&setup[i]?.side==='human'){editSetup(()=>{setup[i]=null;});selected=null;render();persist();message('棋子已收回棋盒。');}else openMarkMenu(i,event);});
+    cell.addEventListener('contextmenu',event=>{event.preventDefault();if(study.active&&!study.rematch)return;if(!study.active&&!replay&&!game&&setup[i]?.side==='human'){editSetup(()=>{setup[i]=null;});selected=null;render();persist();message('棋子已收回棋盒。');}else openMarkMenu(i,event);});
     $('#stations').append(cell);
   }
 }
 
 function render(skipArsenal=false){
-  if(markTarget&&(!game||game.result||replay||!game.board.some(p=>p?.id===markTarget)||publicEnemyIds().has(markTarget)))closeMarkMenu();
+  const marked=markingState();
+  if(markTarget&&(!marked||marked.result||!marked.board.some(p=>p?.id===markTarget)||publicEnemyIds(marked).has(markTarget)))closeMarkMenu();
   const frame=replay?.frames[replay.index], board=study.state?.board||frame?.board||game?.board||setup;
   const planning=!study.active&&!replay&&!game, choice=study.active?study.selection:selected;
-  const publicEngineers=game&&!study.active?revealedEngineerIds(game):new Set();
+  const concealed=study.rematch?study.state:!study.active&&!replay?game:null;
+  const visible=publicEnemyIds(concealed),notes=markingNotes();
   const last=study.active?study.state.history.at(-1):replay?frame.event:game?.history?.at(-1);
   document.body.dataset.screen=study.active?'study':replay?'replay':game?game.result?'finished':'play':'setup';
   let targets=[];
@@ -302,9 +325,9 @@ function render(skipArsenal=false){
     if(last&&(last.from===i||last.to===i))cell.classList.add('last-move',last.from===i?'origin':'arrival');
     if(study.active&&study.hint===i)cell.classList.add('suggested');
     let text='',hidden=false,enemy=placeholder||piece?.side==='ai';
-    if(placeholder){text='暗';hidden=true;}else if(piece){hidden=!study.active&&!replay&&piece.side==='ai'&&!(piece.type==='flag'&&game?.revealedFlags?.ai)&&!publicEngineers.has(piece.id);text=hidden?'暗':TYPES[piece.type].name;}
+    if(placeholder){text='暗';hidden=true;}else if(piece){hidden=!!concealed&&piece.side==='ai'&&!visible.has(piece.id);text=hidden?'暗':TYPES[piece.type].name;}
     cell.innerHTML=piece||placeholder?`<span class="piece${enemy?' enemy':''}${hidden?' covered':''}"><span>${text}</span></span>`:`<span class="station-name">${isCamp(i)?'行营':isHQ(i)?'本营':isMountain(i)?'山界':''}</span>`;
-    const mark=hidden&&piece&&pieceMarks[piece.id];
+    const mark=hidden&&piece&&notes[piece.id];
     if(mark){const badge=document.createElement('span');badge.className='piece-mark';badge.textContent=TYPES[mark].name+'？';cell.append(badge);}
     cell.setAttribute('aria-label',`${coord(i)} ${piece||placeholder?(enemy?'敌方':'我方')+text:isCamp(i)?'行营':isHQ(i)?'大本营':isMountain(i)?'仅工兵可进入，不能被攻击':'空位'}`);
     if(mark)cell.setAttribute('aria-label',cell.getAttribute('aria-label')+`，我的标记：${TYPES[mark].name}`);
@@ -318,8 +341,8 @@ function render(skipArsenal=false){
   $('#undo-setup').disabled=initializing||restoringExperience||!!game||!!replay||!setupPast.length;
   $('#redo-setup').disabled=initializing||restoringExperience||!!game||!!replay||!setupFuture.length;
   $('#history-btn').disabled=study.active||!!game&&!game.result;$('#history-btn').title=study.active?'先退出练习':game&&!game.result?'本局结束后可查看历史棋谱':'历史棋谱';
-  $('#exercises-btn').disabled=!!replay||thinking||!!game&&!game.result&&game.turn!=='human'||restoringExperience;
-  $('#exercises-btn').title=replay?'退出复盘后可进入残局':thinking?'电脑走完后可进入残局':'残局挑战';
+  $('#exercises-btn').disabled=study.rematch||!!replay||thinking||!!game&&!game.result&&game.turn!=='human'||restoringExperience;
+  $('#exercises-btn').title=study.rematch?'退出再战后可进入残局':replay?'退出复盘后可进入残局':thinking?'电脑走完后可进入残局':'残局挑战';
   $('#learning-count').textContent=`累计 ${learning.games} 局`;
   $('#import-experience').disabled=study.active||restoringExperience||!!game&&!game.result;
   $('#export-experience').disabled=restoringExperience;
@@ -353,7 +376,7 @@ function render(skipArsenal=false){
     $('#status-title').textContent=game.result?(game.result.winner==='human'?'你赢了':game.result.winner==='ai'?'电脑获胜':'双方和棋'):(thinking?'电脑思考中':game.turn==='ai'?'电脑等待行棋':'轮到你行棋');
     $('#status-help').textContent=game.result?(reasons[game.result.reason]||'本局已结束。'):(thinking?'请稍候。':game.turn==='ai'?'等待电脑行棋。':'选中我方棋子，再点击高亮位置行棋。右键暗子可标记。');
     $('#turn-number').textContent=`第 ${Math.floor(game.ply/2)+1} 回合 · ${game.ply} 步`;
-    $('#resign-btn').classList.toggle('hidden',!!game.result);$('#replay-btn').classList.toggle('hidden',!game.result);$('#again-btn').classList.toggle('hidden',!game.result);
+    $('#resign-btn').classList.toggle('hidden',!!game.result);$('#replay-btn').classList.toggle('hidden',!game.result);$('#finished-actions').classList.toggle('hidden',!game.result);$('#again-btn').classList.toggle('hidden',!game.result);
     if(!replay)renderLog();
   }
   if(replay){
@@ -442,8 +465,9 @@ function clickCell(i){
   commitMove(selected,i);if(!game.result)startAI();
 }
 
-function eventText(event,knownEngineers=revealedEngineerIds({history:game.history.filter(item=>item.ply<=event.ply)})){
-  const own=(game.initial||[]).find(p=>p?.id===(event.side==='human'?event.attackerId:event.defenderId));
+function eventText(event,knownEngineers,state=game){
+  knownEngineers??=revealedEngineerIds({history:state.history.filter(item=>item.ply<=event.ply)});
+  const own=(state.initial||[]).find(p=>p?.id===(event.side==='human'?event.attackerId:event.defenderId));
   const ownName=own?TYPES[own.type].name:'棋子';
   const enemyAttacker=knownEngineers.has(event.attackerId)?'电脑工兵':'电脑暗子';
   const reveal=event.engineerTurn||event.mountainMove?'；工兵明置':'';
@@ -495,7 +519,7 @@ async function startAI(){
   // Use the last game's confirmed aggregate experience even when a new game
   // is started immediately after its final move.
   await finalization;
-  if(initializing||!game||game.result||game.turn!=='ai'||thinking)return;
+  if(initializing||study.active||!game||game.result||game.turn!=='ai'||thinking)return;
   thinking=true;selected=null;render();const ticket=++requestId;
   // The worker receives only the redacted observation. Never send game or setup.
   const observation=makeObservation(game,'ai');
@@ -618,6 +642,7 @@ $('#layout-load').onclick=()=>{
 };
 document.querySelectorAll('[data-level]').forEach(button=>button.onclick=()=>{if(game)return;difficulty=button.dataset.level;render();persist();});
 $('#start-btn').onclick=begin;$('#again-btn').onclick=reset;
+$('#rematch-btn').onclick=()=>{if(!replay&&game?.result)study.startRematch(game,difficulty);};
 $('#replay-btn').onclick=()=>enterReplay();$('#replay-exit').onclick=leaveReplay;$('#replay-again').onclick=reset;
 $('#replay-first').onclick=()=>{stopReplay();replayAt(0);};$('#replay-prev').onclick=()=>{stopReplay();replayAt(replay.index-1);};
 $('#replay-next').onclick=()=>{stopReplay();replayAt(replay.index+1);};$('#replay-last').onclick=()=>{stopReplay();replayAt(replay.frames.length-1);};
@@ -629,6 +654,7 @@ for(const [id,direction] of [['prev-battle',-1],['next-battle',1]])$('#'+id).onc
 $('#log-battles').onclick=()=>{if(game&&!replay&&!study.active){battlesOnly=!battlesOnly;renderLog();}};
 $('#resign-btn').onclick=()=>confirmAction('确认认输','认输后本局结束，电脑获胜。',()=>finishByResignation('human'));
 window.addEventListener('keydown',event=>{
+  if(study.active&&markTarget&&event.key==='Escape'){event.preventDefault();closeMarkMenu(true);return;}
   if(study.active){
     if(!event.defaultPrevented&&!document.querySelector('dialog[open]')&&!event.altKey&&!event.metaKey){
       if(event.key==='Escape')cancelPointerDrag();
@@ -720,3 +746,4 @@ $('#battle-log').addEventListener('scroll',updateLogFollow);
 $('#log-latest').onclick=()=>{const log=$('#battle-log');log.scrollTop=log.scrollHeight;updateLogFollow();};
 window.junqiApp?.version().then(version=>{if(version)$('#app-version').textContent=`军棋 · 暗战 ${version}`;}).catch(()=>{});
 initialize();
+installLandscape($('#mountain-scene'), $('#scene-motion'));

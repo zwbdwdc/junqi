@@ -1,6 +1,7 @@
 import { TYPES, applyMove, legalMoves } from './engine.js';
 import { EXERCISES } from './exercises.js';
-import { variationAt, extendVariation, seekVariation, makeExercise, exercisePlan, readProgress, saveProgress } from './study.js';
+import { rematchAt, rematchPoints, rematchOpponent, undoRound } from './rematch.js';
+import { extendVariation, makeExercise, exercisePlan, readProgress, saveProgress } from './study.js';
 import { clearBattleEffect, captureBattlePieces, playBattleEffect } from './battle-effects.js';
 
 const $ = id => document.getElementById(id);
@@ -13,13 +14,33 @@ function ending(result) {
 
 // Keep both analysis modes outside the real game. The only persistent write
 // this controller can make is adding a completed exercise id to its own key.
-export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onClose, getReplay }) {
+export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onClose, getReplay, eventText, closeMarkMenu }) {
   let line = null, selection = null, hint = null, timer = null;
+  let source = null, picking = false, failed = false, logState = null;
+  let marks = Object.create(null);
+  const isRetry = () => line?.kind === 'rematch';
+  const opponent = rematchOpponent({
+    onMove: (from,to) => move(from,to),
+    onResign() {
+      line.state = { ...line.state, result:{ winner:'human', reason:'resign' } };
+      closeMarkMenu();
+      refresh();
+      notify('电脑认输，你赢了。');
+    },
+    onError() {
+      failed = true;
+      refresh();
+      notify('电脑应手中断，可以重试或退一步。', true);
+    }
+  });
   const isPuzzle = () => line?.kind === 'exercise';
   const done = () => !!(line?.state.result || line?.missed);
-  const waiting = () => timer !== null;
-  const selectable = i => !!line && !done() && !waiting() && line.state.board[i]?.side === line.state.turn;
+  const waiting = () => timer !== null || opponent.pending;
+  const selectable = i => !!line && !picking && !done() && !waiting() && line.state.turn === 'human' && line.state.board[i]?.side === 'human';
   function cancel() {
+    opponent.cancel();
+    failed = false;
+    closeMarkMenu();
     clearTimeout(timer);
     timer = null;
     selection = hint = null;
@@ -60,25 +81,62 @@ export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onCl
     refresh();
     notify('你执红方。夺取军旗或让蓝方无棋可走即可过关。');
   }
-  function startVariation() {
-    const replay = getReplay();
-    if (!replay || line) return;
+  function beginTurn() {
+    picking = failed = false;
+    if (line.state.turn === 'ai' && !line.state.result) opponent.ask(line);
+    refresh();
+    if (!failed) notify('原棋谱不变。右键可标记暗子。');
+  }
+  function preview(index) {
+    if (!source) return;
     try {
-      const next = variationAt(replay.game, replay.index);
-      onOpen();
+      const next = rematchAt(source.game,index,source.difficulty);
       cancel();
       line = next;
+      marks = Object.create(null);
+      picking = true;
       refresh();
-      notify('由你轮流执两方。退出推演后回到原谱，不保存试走。');
+      notify('只显示当时已知的棋子身份。');
     } catch (error) { notify(error.message, true); }
+  }
+  function startRematch(game, difficulty, index = null, origin = 'finished') {
+    if (line || !game?.result) return;
+    try {
+      const points = rematchPoints(game);
+      const next = rematchAt(game, index ?? points.choice, difficulty);
+      onOpen();
+      cancel();
+      source = { game, difficulty, origin, ...points };
+      line = next;
+      marks = Object.create(null);
+      picking = index === null;
+      if (picking) {
+        refresh();
+        notify('可直接再战，或拖动进度条另选一步。');
+      } else beginTurn();
+    } catch (error) { notify(error.message, true); }
+  }
+  function adjacentFight(direction) {
+    const at = line.base.ply;
+    return direction < 0 ? source.fights.findLast(p => p < at) : source.fights.find(p => p > at);
+  }
+  function resetLine() {
+    if (!isRetry()) return;
+    cancel();
+    line = { ...line, state:line.base, moves:[], cursor:0 };
+    marks = Object.create(null);
+    beginTurn();
   }
   function exit() {
     if (!line) return;
     cancel();
-    line = null;
+    const origin = source?.origin;
+    line = source = logState = null;
+    marks = Object.create(null);
+    picking = false;
     $('study-log').replaceChildren();
     $('study-note').textContent = '';
-    onClose();
+    onClose(origin);
     refresh();
   }
   function moveText(e, initial) {
@@ -86,16 +144,17 @@ export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onCl
     const move = sideName(e.side) + name(e.attackerId) + ' ' + coord(e.from) + ' → ' + coord(e.to);
     return e.defenderId ? move + '，' + hitName[e.result] + name(e.defenderId) : move;
   }
-  function jump(index) {
-    if (!line || isPuzzle() || index < 0 || index > line.moves.length) return;
-    cancel();
-    line = seekVariation(line, index);
-    refresh();
-    notify(index ? '从当前局面改走，会替换后面的试走。' : '已回到推演起点。');
-  }
   function back() {
-    if (!line) return;
-    if (!isPuzzle()) return jump(line.cursor - 1);
+    if (!line || picking) return;
+    if (isRetry()) {
+      const previous = undoRound(line);
+      if (previous === line) return;
+      cancel();
+      line = previous;
+      refresh();
+      notify('已退回你上次行棋前。');
+      return;
+    }
     if (!line.past.length) return;
     cancel();
     line.state = line.past.pop();
@@ -124,7 +183,7 @@ export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onCl
         return;
       }
     }
-    notify(moveText(event, state.initial));
+    if (!failed) notify(isPuzzle() ? moveText(event, state.initial) : eventText(event, undefined, state));
   }
   function answer(puzzle) {
     if (line !== puzzle) return;
@@ -146,7 +205,9 @@ export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onCl
     const pieces = captureBattlePieces($('board'), from, to);
     selection = hint = null;
     if (!isPuzzle()) {
+      closeMarkMenu();
       line = extendVariation(line, from, to);
+      if (line.state.turn === 'ai' && !line.state.result) opponent.ask(line);
     } else {
       const before = line.state;
       line.state = applyMove(before, from, to);
@@ -159,7 +220,7 @@ export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onCl
     updateAfterMove(pieces);
   }
   function click(i) {
-    if (!line || waiting() || done()) return;
+    if (!line || picking || waiting() || done() || line.state.turn !== 'human') return;
     if (selectable(i)) {
       selection = selection === i ? null : i;
       hint = null;
@@ -172,79 +233,136 @@ export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onCl
   }
   function renderLog() {
     const log = $('study-log'), puzzle = isPuzzle(), state = line.state;
-    const items = puzzle ? state.history : [null, ...line.moves];
-    const current = puzzle ? items.length - 1 : line.cursor;
-    const refocus = log.contains(document.activeElement);
+    if (logState === state) return;
+    logState = state;
     log.replaceChildren();
-    for (const [index,e] of items.entries()) {
+    const known = new Set();
+    const marker = () => {
+      const item = document.createElement('li');
+      item.className = 'rematch-divider';
+      item.textContent = '从这里再战';
+      log.append(item);
+    };
+    for (const e of state.history) {
+      if (!puzzle && e.ply === line.base.ply + 1) marker();
+      if (e.mountainMove || e.engineerTurn) known.add(e.attackerId);
       const li = document.createElement('li');
-      const button = document.createElement(puzzle ? 'span' : 'button');
-      button.className = 'replay-event';
-      button.textContent = e ? e.ply + '　' + moveText(e, state.initial) : '推演起点';
-      if (!puzzle) button.onclick = () => jump(index);
-      if (index === current) {
-        button.classList.add('current');
-        button.setAttribute('aria-current', 'step');
-      }
-      li.append(button);
+      const row = document.createElement('span');
+      row.className = 'replay-event';
+      if (e.ply === state.ply) row.classList.add('current');
+      row.textContent = e.ply + '　' + (puzzle ? moveText(e, state.initial) : eventText(e, known, state));
+      li.append(row);
       log.append(li);
     }
-    const row = log.querySelector('.current');
-    if (row) {
-      if (refocus) row.focus({preventScroll:true});
-      log.scrollTop = row.offsetTop - (log.clientHeight - row.offsetHeight) / 2;
+    log.scrollTop = log.scrollHeight;
+  }
+  function renderRetry() {
+    const s = line.state, first = line.base.ply, last = s.result;
+    const title = picking ? '选择再战起点' : last ? !last.winner ? '双方和棋' :
+      last.winner === 'human' ? '你赢了' : '电脑获胜' : failed ? '等待重试' :
+      s.turn === 'ai' ? '电脑思考中' : '轮到你行棋';
+    $('status-title').textContent = title;
+    $('status-title').classList.toggle('thinking',opponent.pending);
+    $('status-help').textContent = picking ? (s.turn === 'ai' ? '从这里开始，电脑先走。' : '从这里开始，轮到你走。') :
+      last ? ({flag:'军旗被夺',resign:'电脑认输',quiet:'连续 100 步未吃子',repetition:'同一局面出现三次'}[last.reason] || '一方无棋可走') + '。' :
+      '从第 ' + (first + 1) + ' 步起，电脑按新局面应手。';
+    $('enemy-name').textContent = '电脑';
+    $('human-name').textContent = '我方';
+    $('enemy-sub').textContent = s.revealedFlags.ai ? '军旗已公开' : '暗子作战';
+    $('human-sub').textContent = s.revealedFlags.human ? '军旗已公开' : '红方';
+    $('phase-label').textContent = '暗棋再战';
+    $('difficulty-caption').textContent = line.difficulty === 'hell' ? '地狱难度' : '职业难度';
+    $('turn-number').textContent = s.ply + ' 步';
+    $('study-label').textContent = '战场记录';
+    $('study-step').textContent = picking ? (first ? '第 ' + first + ' 步后' : '初始布阵') :
+      '已再战 ' + line.cursor + ' 步';
+    $('study-note').classList.add('hidden');
+    $('retry-picker').classList.toggle('hidden',!picking);
+    $('study-actions').classList.toggle('hidden',picking);
+    $('retry-begin').classList.toggle('hidden',!picking);
+    $('retry-ai').classList.toggle('hidden',!failed);
+    $('study-next').classList.add('hidden');
+    $('study-chooser').classList.add('hidden');
+    $('study-hint').classList.add('hidden');
+    $('study-forward').classList.remove('hidden');
+    $('study-forward').disabled = false;
+    $('study-back').disabled = !line.moves.some(e => e.side === 'human');
+    $('study-reset').disabled = !line.cursor && !last && !failed;
+    $('study-exit').textContent = source.origin === 'history' ? '返回棋谱' :
+      source.origin === 'replay' ? '返回原谱' : '返回终局';
+    $('study-exit').className = 'secondary';
+    if (picking) {
+      $('retry-range').max = source.limit;
+      $('retry-range').value = first;
+      $('retry-range').setAttribute('aria-valuetext',first ? '第 ' + first + ' 步后' : '初始布阵');
+      $('retry-prev').disabled = first === 0;
+      $('retry-next').disabled = first === source.limit;
+      $('retry-prev-fight').disabled = adjacentFight(-1) === undefined;
+      $('retry-next-fight').disabled = adjacentFight(1) === undefined;
     }
+    renderLog();
   }
   function render() {
     if (!line) return;
-    const p = isPuzzle(), s = line.state, last = s.result;
-    const won = last?.winner === 'human';
+    if (isRetry()) return renderRetry();
+    const last = line.state.result, won = last?.winner === 'human';
+    $('status-title').classList.remove('thinking');
+    for (const name of ['retry-picker','retry-begin','retry-ai','study-forward']) $(name).classList.add('hidden');
+    for (const name of ['study-note','study-hint','study-actions','study-chooser']) $(name).classList.remove('hidden');
     $('enemy-name').textContent = '蓝方';
     $('human-name').textContent = '红方';
-    $('enemy-sub').textContent = $('human-sub').textContent = p ? '残局练习' : '局后推演';
-    $('turn-number').textContent = p ? '第 ' + (line.index + 1) + ' 关' : '从第 ' + line.base.ply + ' 步开始';
-    $('phase-label').textContent = p ? '残局挑战' : '自由推演';
-    $('difficulty-caption').textContent = p ? line.level.limit + ' 手内取胜' : '双方明置';
-    $('study-label').textContent = p ? line.level.name : '推演记录';
-    $('study-step').textContent = p ? '已用 ' + line.past.length + ' / ' + line.level.limit + ' 手' : '试走 ' + line.cursor + ' 步';
-    $('status-title').textContent = p ? won ? '挑战成功' : done() ? '未能过关' : waiting() ? '蓝方应手' : '红方行棋'
-      : last ? last.winner ? sideName(last.winner) + '获胜' : '双方和棋' : sideName(s.turn) + '行棋';
+    $('enemy-sub').textContent = $('human-sub').textContent = '残局练习';
+    $('turn-number').textContent = '第 ' + (line.index + 1) + ' 关';
+    $('phase-label').textContent = '残局挑战';
+    $('difficulty-caption').textContent = line.level.limit + ' 手内取胜';
+    $('study-label').textContent = line.level.name;
+    $('study-step').textContent = '已用 ' + line.past.length + ' / ' + line.level.limit + ' 手';
+    $('status-title').textContent = won ? '挑战成功' : done() ? '未能过关' : waiting() ? '蓝方应手' : '红方行棋';
     $('status-help').textContent = last ? ending(last) : line.missed ?
       (line.past.length === line.level.limit ? '手数已用完，试试别的走法。' : '剩余手数内无法取胜，退一步换个走法。') :
-      p ? '你执红方。夺旗或让蓝方无棋可走。' : '你可以轮流替双方行棋。';
-    const original = !p && getReplay().frames[s.ply + 1]?.event;
-    $('study-note').textContent = p ? (won ? line.level.lesson : line.level.theme + '。需要帮助时，可以用提示查看下一手。') :
-      original ? '原谱第 ' + original.ply + ' 步　' + moveText(original, s.initial) : '原谱到此结束，可以继续试走。';
-    $('study-back').disabled = p ? !line.past.length : !line.cursor;
-    $('study-forward').classList.toggle('hidden', p);
-    $('study-forward').disabled = p || line.cursor === line.moves.length;
-    $('study-hint').classList.toggle('hidden', !p);
+      '你执红方。夺旗或让蓝方无棋可走。';
+    $('study-note').textContent = won ? line.level.lesson : line.level.theme + '。需要帮助时，可以用提示查看下一手。';
+    $('study-back').disabled = $('study-reset').disabled = !line.past.length;
     $('study-hint').disabled = done() || waiting();
-    $('study-reset').disabled = p ? !line.past.length : line.cursor === 0;
-    $('study-next').classList.toggle('hidden', !p || !won || line.index === EXERCISES.length - 1);
-    $('study-chooser').classList.toggle('hidden', !p);
-    $('study-exit').textContent = p ? '返回棋局' : '返回原谱';
-    $('study-exit').className = p ? 'secondary' : 'primary';
+    $('study-next').classList.toggle('hidden', !won || line.index === EXERCISES.length - 1);
+    $('study-exit').textContent = '返回棋局';
+    $('study-exit').className = 'secondary';
     renderLog();
   }
   $('exercises-btn').onclick = listLevels;
   $('study-chooser').onclick = listLevels;
-  $('variation-start').onclick = startVariation;
-  $('study-reset').onclick = () => isPuzzle() ? startPuzzle(line.index) : jump(0);
+  $('variation-start').onclick = () => {
+    const replay = getReplay();
+    if (replay) startRematch(replay.game, replay.difficulty, replay.index, 'replay');
+  };
+  $('study-reset').onclick = () => isPuzzle() ? startPuzzle(line.index) : resetLine();
   $('study-back').onclick = back;
-  $('study-forward').onclick = () => jump(line.cursor + 1);
+  $('study-forward').onclick = () => { if (isRetry()) preview(line.base.ply); };
+  $('retry-range').oninput = event => { if (picking) preview(Number(event.target.value)); };
+  for (const [id,dir] of [['prev',-1],['next',1]]) {
+    $('retry-'+id).onclick = () => { if (picking) preview(line.base.ply + dir); };
+    $('retry-'+id+'-fight').onclick = () => { if (picking) preview(adjacentFight(dir)); };
+  }
+  $('retry-begin').onclick = () => { if (picking) beginTurn(); };
+  $('retry-ai').onclick = () => { if (failed && isRetry()) beginTurn(); };
   $('study-hint').onclick = help;
   $('study-next').onclick = () => { if (isPuzzle() && line.state.result?.winner === 'human' && line.index + 1 < EXERCISES.length) startPuzzle(line.index + 1); };
   $('study-exit').onclick = exit;
   return {
     get active() { return !!line; }, get state() { return line?.state; },
     get selection() { return selection; }, get hint() { return hint; },
-    selectable, click, render,
+    selectable, click, render, startRematch,
+    get rematch() { return isRetry(); },
+    get interactive() { return isRetry() && !picking && !done(); },
+    get marks() { return marks; },
     select(i) { selection = i; hint = null; },
     key(event) {
-      if (event.key === 'Escape') { selection = hint = null; refresh(); }
+      if (picking) {
+        if (event.target === $('retry-range') || !['ArrowLeft','ArrowRight'].includes(event.key)) return;
+        const at = line.base.ply + (event.key === 'ArrowLeft' ? -1 : 1);
+        if (at >= 0 && at <= source.limit) preview(at);
+      } else if (event.key === 'Escape') { selection = hint = null; refresh(); }
       else if (event.key === 'ArrowLeft' || event.ctrlKey && event.key.toLowerCase() === 'z') back();
-      else if (!isPuzzle() && (event.key === 'ArrowRight' || event.ctrlKey && event.key.toLowerCase() === 'y')) jump(line.cursor + 1);
       else return;
       event.preventDefault();
     }

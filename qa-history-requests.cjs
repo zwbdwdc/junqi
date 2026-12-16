@@ -78,7 +78,7 @@ exports.run = async ({win}) => {
     const initialSession = await session();
     await open();
     held.load = true;
-    await click('.history-entry:first-child');
+    await click('.history-row:first-child .history-entry');
     await wait(() => pending.load.length === 1);
     await click('#history-dialog .icon-button');
     await release('load');
@@ -92,7 +92,7 @@ exports.run = async ({win}) => {
     assert.equal(await replayOpen(), false);
     checks.push({name:'closing history cancels a delayed archive selection', ok:true});
 
-    await open();await click('.history-entry:first-child');await wait(() => pending.load.length === 1);
+    await open();await click('.history-row:first-child .history-entry');await wait(() => pending.load.length === 1);
     await key('Escape');await release('load');
     assert.equal(await replayOpen(), false);
     checks.push({name:'Escape also cancels a delayed archive selection', ok:true});
@@ -111,22 +111,22 @@ exports.run = async ({win}) => {
     held.list = false;
 
     held.load = true;
-    await click('.history-entry:first-child');await wait(() => pending.load.length === 1);
-    await click('.history-entry:last-child');await wait(() => pending.load.length === 2);
+    await click('.history-row:first-child .history-entry');await wait(() => pending.load.length === 1);
+    await click('.history-row:last-child .history-entry');await wait(() => pending.load.length === 2);
     await release('load', 1);
     await wait(() => replayOpen());assert.equal(await replayPly(), 2);
     await release('load');assert.equal(await replayPly(), 2);
     checks.push({name:'the latest selected archive wins when responses complete in reverse order', ok:true});
 
     await click('#replay-exit');await open();
-    await click('.history-entry:first-child');await wait(() => pending.load.length === 1);
+    await click('.history-row:first-child .history-entry');await wait(() => pending.load.length === 1);
     await click('#history-dialog .icon-button');await open();
     await release('load');
     assert.equal(await run("document.querySelector('#history-dialog').open"), true);
     assert.equal(await replayOpen(), false);
     checks.push({name:'a selection from a closed history session cannot dismiss its replacement', ok:true});
 
-    await click('.history-entry:first-child');await wait(() => pending.load.length === 1);
+    await click('.history-row:first-child .history-entry');await wait(() => pending.load.length === 1);
     await click('#history-dialog .icon-button');await open();
     const freshMessage = await run("document.querySelector('#history-empty').textContent");
     await release('load', 0, {ok:false,error:'QA stale read failure'});
@@ -143,11 +143,11 @@ exports.run = async ({win}) => {
     held.list = false;
     checks.push({name:'an asynchronous close event does not invalidate an immediately reopened dialog', ok:true});
 
-    await click('.history-entry:first-child');await wait(() => pending.load.length === 1);
+    await click('.history-row:first-child .history-entry');await wait(() => pending.load.length === 1);
     await release('load', 0, {ok:false,error:'QA archive read failure'});
     assert.match(await run("document.querySelector('#history-empty').textContent"), /QA archive read failure/);
     assert.equal(await run("document.querySelector('.history-entry').disabled"), false);
-    held.load = false;await click('.history-entry:first-child');
+    held.load = false;await click('.history-row:first-child .history-entry');
     await wait(() => replayOpen());assert.equal(await replayPly(), 4);
     assert.equal(await session(), initialSession);
     checks.push({name:'a current read failure can be retried and replay leaves the saved session intact', ok:true});
