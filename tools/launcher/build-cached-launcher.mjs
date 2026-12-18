@@ -4,6 +4,7 @@ import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
+import {planPayload,verifyArchiveListing} from './payload-files.mjs';
 const options={root:path.resolve(import.meta.dirname,'../..'),runtime:'release/win-unpacked',output:'release/军棋暗战-便携版.exe',work:null,sevenzip:null};
 for(let i=2;i<process.argv.length;i+=2){const name=process.argv[i].slice(2);assert.ok(name in options,'Unknown argument');options[name]=process.argv[i+1];assert.ok(options[name]);}
 const root=path.resolve(options.root), runtime=path.resolve(root,options.runtime), output=path.resolve(root,options.output);
@@ -19,9 +20,22 @@ const packedVersion=JSON.parse(asar.extractFile(path.join(runtime,'resources/app
 assert.equal(packedVersion,version,'Runtime app.asar version differs from project; build the runtime first');
 const executable=fs.readdirSync(runtime).find(name=>name.endsWith('.exe')&&!/crashpad|notification/i.test(name));
 assert.ok(executable);assert.match(version,/^\d+\.\d+\.\d+$/);
-const files=[];
-function scan(directory){for(const entry of fs.readdirSync(directory,{withFileTypes:true})){assert.ok(!entry.isSymbolicLink());const full=path.join(directory,entry.name);if(entry.isDirectory())scan(full);else {assert.ok(entry.isFile());files.push({name:path.relative(runtime,full).replaceAll('\\','/'),size:fs.statSync(full).size,sha256:sha(full)});}}}
-scan(runtime);files.sort((a,b)=>a.name.localeCompare(b.name));
+const entries=[];
+function scan(directory){
+  for(const entry of fs.readdirSync(directory,{withFileTypes:true})){
+    assert.ok(!entry.isSymbolicLink());
+    const full=path.join(directory,entry.name);
+    if(entry.isDirectory())scan(full);
+    else {
+      assert.ok(entry.isFile());
+      entries.push({name:path.relative(runtime,full).replaceAll('\\','/'),size:fs.statSync(full).size,sha256:sha(full)});
+    }
+  }
+}
+scan(runtime);
+const {files,list}=planPayload(entries);
+const listFile=path.join(work,'payload-files.txt');
+fs.writeFileSync(listFile,list,'utf8');
 const sevenDirectory=fs.readdirSync(pnpm).find(name=>name.startsWith('7zip-bin@'));
 let seven=options.sevenzip;
 if(!seven&&sevenDirectory)seven=path.join(pnpm,sevenDirectory,'node_modules/7zip-bin/win/x64/7za.exe');
@@ -29,8 +43,12 @@ if(!seven){const cache=path.join(process.env.LOCALAPPDATA,'electron-builder/Cach
 assert.ok(seven,'Build Electron once to populate its 7-Zip cache, or pass --sevenzip');
 const zip=path.join(work,'payload.zip');assert.ok(!fs.existsSync(zip),'Use a fresh build work directory');
 function run(command,args,cwd,env){const result=spawnSync(command,args,{cwd,env:env?{...process.env,...env}:process.env,windowsHide:true,encoding:'utf8',timeout:180000,maxBuffer:2**20});if(result.status!==0)throw new Error(result.error?.message||result.stderr||result.stdout);return result.stdout;}
-run(seven,['a','-tzip','-mx=5',zip,'.\\*'],runtime);
-const manifest={version,executable,sha256:sha(zip),files};
+run(seven,['a','-tzip','-mx=5','-scsUTF-8',zip,'@'+listFile],runtime);
+verifyArchiveListing(files,run(seven,['l','-slt','-ba','-sccUTF-8',zip],runtime));
+// An upgrade can inherit this file from an installed Electron runtime. Its
+// exact digest is checked if present, but no copy is shipped or installed.
+const legacyLoader=entries.find(f=>f.name.toLowerCase()==='vulkan-1.dll')??null;
+const manifest={version,executable,sha256:sha(zip),files,legacyLoader};
 const manifestFile=path.join(work,'payload.json');fs.writeFileSync(manifestFile,JSON.stringify(manifest));
 const assembly=path.join(work,'Version.cs');fs.writeFileSync(assembly,`using System.Reflection;\n[assembly: AssemblyTitle("军棋")]\n[assembly: AssemblyProduct("军棋")]\n[assembly: AssemblyVersion("${version}.0")]\n[assembly: AssemblyFileVersion("${version}.0")]\n[assembly: AssemblyInformationalVersion("${version}")]\n`);
 const source=path.join(import.meta.dirname,'CachedLauncher.cs');

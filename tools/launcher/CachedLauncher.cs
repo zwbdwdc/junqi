@@ -13,7 +13,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 public sealed class PayloadFile { public string name; public long size; public string sha256; }
-public sealed class Payload { public string version; public string executable; public string sha256; public List<PayloadFile> files; }
+public sealed class Payload { public string version; public string executable; public string sha256; public List<PayloadFile> files; public PayloadFile legacyLoader; }
 internal sealed class PreparationNotice : IDisposable {
   readonly ManualResetEvent ready = new ManualResetEvent(false), finished = new ManualResetEvent(false);
   readonly Thread thread;
@@ -66,18 +66,26 @@ internal static class CachedLauncher {
       if ((attr & FileAttributes.Directory) != 0) CheckTree(item);
     }
   }
-  static bool Valid(string directory) {
+  static bool Matches(string directory, PayloadFile file) {
+    string name = Inside(directory, file.name);
+    return File.Exists(name) && new FileInfo(name).Length == file.size && HashFile(name) == file.sha256;
+  }
+  static bool KnownTree(string directory, string marker) {
     if (!Directory.Exists(directory)) return false;
     CheckTree(directory);
     var expected = new HashSet<string>(payload.files.Select(file => Inside(directory, file.name)), StringComparer.OrdinalIgnoreCase);
-    expected.Add(Path.Combine(directory, ".junqi-runtime"));
-    if (Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Any(file => !expected.Contains(file))) return false;
-    if (!File.Exists(Path.Combine(directory, ".junqi-runtime")) || File.ReadAllText(Path.Combine(directory, ".junqi-runtime")) != key) return false;
-    foreach (var file in payload.files) {
-      string name = Inside(directory, file.name);
-      if (!File.Exists(name) || new FileInfo(name).Length != file.size || HashFile(name) != file.sha256) return false;
+    string stamp = Path.Combine(directory, ".junqi-runtime");
+    if (!File.Exists(stamp) || File.ReadAllText(stamp) != marker) return false;
+    expected.Add(stamp);
+    // Some existing installations contain Electron's original optional loader.
+    // Leave it untouched. An unknown extra DLL must still fail verification.
+    if (payload.legacyLoader != null && Matches(directory, payload.legacyLoader)) {
+      expected.Add(Inside(directory, payload.legacyLoader.name));
     }
-    return true;
+    return !Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Any(file => !expected.Contains(file));
+  }
+  static bool Valid(string directory) {
+    return KnownTree(directory, key) && payload.files.All(file => Matches(directory, file));
   }
   static void RemoveOwned(string directory) {
     string full = Path.GetFullPath(directory);
@@ -103,6 +111,71 @@ internal static class CachedLauncher {
     }
     return result.Append('\\', slashes * 2).Append('"').ToString();
   }
+  static void Extract(ZipArchiveEntry entry, string stage) {
+    string destination = Inside(stage, entry.FullName);
+    Directory.CreateDirectory(Path.GetDirectoryName(destination));
+    using (var source = entry.Open())
+    using (var target = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+      source.CopyTo(target);
+  }
+  // Upgrade an idle installation with matching libraries. Stage and verify
+  // changed application files first. Never rewrite a DLL during this update.
+  static bool UpdateFiles(string source, string directory, string stage, ZipArchive zip) {
+    string name = Path.GetFileName(source);
+    if (!KnownTree(source, name) && (source == directory || !KnownTree(source, key))) return false;
+    var changed = payload.files.Where(file => !Matches(source, file)).ToList();
+    if (changed.Any(file => file.name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))) return false;
+    RequireIdle(source);
+    foreach (var file in changed) {
+      var entry = zip.GetEntry(file.name);
+      if (entry == null) throw new IOException("程序安装包缺少运行文件。");
+      Extract(entry, stage);
+      if (!Matches(stage, file)) throw new IOException("更新文件未通过校验。");
+    }
+    var updates = changed.Select(file => file.name).ToList();
+    if (source != directory) {
+      File.WriteAllText(Inside(stage, ".junqi-runtime"), key);
+      updates.Add(".junqi-runtime");
+    }
+    var undo = new Stack<Action>();
+    try {
+      foreach (string relative in updates) {
+        string target = Inside(source, relative), fresh = Inside(stage, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(target));
+        if (File.Exists(target)) {
+          string backup = Inside(stage, "rollback-" + Guid.NewGuid().ToString("N"));
+          File.Replace(fresh, target, backup);
+          undo.Push(() => File.Replace(backup, target, null));
+        } else {
+          File.Move(fresh, target);
+          undo.Push(() => File.Move(target, fresh));
+        }
+      }
+      if (!Valid(source)) throw new IOException("更新后的运行文件未通过校验。");
+      if (source != directory) Directory.Move(source, directory);
+      return true;
+    } catch {
+      while (undo.Count != 0) undo.Pop()();
+      throw;
+    }
+  }
+  static bool TryReuse(string directory, string stage, ZipArchive zip) {
+    if (Directory.Exists(directory)) return UpdateFiles(directory, directory, stage, zip);
+    var candidates = Directory.GetDirectories(cacheRoot)
+      .Where(path => Regex.IsMatch(Path.GetFileName(path), @"^\d+\.\d+\.\d+-[a-f0-9]{16}$"))
+      .OrderByDescending(path => Directory.GetLastWriteTimeUtc(path));
+    foreach (string source in candidates) {
+      string lockPath = Inside(cacheRoot, Path.GetFileName(source) + ".lock");
+      if (!File.Exists(lockPath) || (File.GetAttributes(lockPath) & FileAttributes.ReparsePoint) != 0) continue;
+      FileStream exclusive;
+      try { exclusive = new FileStream(lockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None); }
+      catch (IOException) { continue; }
+      using (exclusive) {
+        if (UpdateFiles(source, directory, stage, zip)) return true;
+      }
+    }
+    return false;
+  }
   static FileStream Prepare(string directory) {
     string lockPath = Inside(cacheRoot, key + ".lock");
     foreach (string abandoned in Directory.GetDirectories(cacheRoot, key + ".staging-*"))
@@ -122,19 +195,19 @@ internal static class CachedLauncher {
             if (Hash(stream) != payload.sha256) throw new IOException("程序安装包校验失败，请重新下载军棋。");
             stream.Position = 0;
             using (var zip = new ZipArchive(stream, ZipArchiveMode.Read)) {
-              var files = payload.files.ToDictionary(file => file.name, StringComparer.Ordinal);
-              foreach (var entry in zip.Entries) {
-                if (entry.FullName.EndsWith("/")) continue;
-                if (!files.ContainsKey(entry.FullName)) throw new IOException("程序安装包包含未知文件。");
-                string destination = Inside(stage, entry.FullName);
-                Directory.CreateDirectory(Path.GetDirectoryName(destination));
-                using (var source = entry.Open()) using (var target = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None)) source.CopyTo(target);
+              if (!TryReuse(directory, stage, zip)) {
+                var files = payload.files.ToDictionary(file => file.name, StringComparer.Ordinal);
+                foreach (var entry in zip.Entries) {
+                  if (entry.FullName.EndsWith("/")) continue;
+                  if (!files.ContainsKey(entry.FullName)) throw new IOException("程序安装包包含未知文件。");
+                  Extract(entry, stage);
+                }
+                File.WriteAllText(Path.Combine(stage, ".junqi-runtime"), key);
+                if (!Valid(stage)) throw new IOException("运行文件校验失败，请重新下载军棋。");
+                RemoveOwned(directory);
+                Directory.Move(stage, directory);
               }
             }
-            File.WriteAllText(Path.Combine(stage, ".junqi-runtime"), key);
-            if (!Valid(stage)) throw new IOException("运行文件校验失败，请重新下载军棋。");
-            RemoveOwned(directory);
-            Directory.Move(stage, directory);
           }
         } finally { if (Directory.Exists(stage)) RemoveOwned(stage); }
       }
