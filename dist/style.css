@@ -231,7 +231,23 @@ dialog::backdrop{background:#06121bb3;backdrop-filter:blur(3px)}
 #retry-range{accent-color:var(--gold);width:100%;cursor:pointer;margin:0}
 #study-log li.rematch-divider{display:flex;padding:10px 2px;align-items:center;font-size:12px;color:var(--gold);gap:9px;white-space:nowrap}
 .rematch-divider::before,.rematch-divider::after{content:'';height:1px;flex:1;background:#d4af7170}
-.scene-setting{display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-size:15px;color:#f6d48f;font-weight:600;padding:2px 0 17px;border-bottom:1px solid var(--line);margin-bottom:18px}
+.scene-setting{display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-size:15px;color:#f6d48f;font-weight:600;padding:0 0 10px}
+#scene-card{overflow:hidden;position:relative;border:1px solid #b9caad59;border-radius:8px;margin:0 0 18px;aspect-ratio:5;background:#102a35 url('pass.png') left 22.3%/150% auto no-repeat}
+#scene-card::after{content:'';position:absolute;inset:0;pointer-events:none;background:linear-gradient(95deg,transparent 13%,#0922320b 40%,#081e32bb)}
+#scene-sample,#scene-view{pointer-events:none;position:absolute;inset:0;width:100%;height:100%}
+#scene-enlarge,#scene-weather button,#scene-return{display:inline-flex;align-items:center;justify-content:center;gap:6px;color:#fff6dc}
+#scene-enlarge,#scene-weather,#scene-return{position:absolute;z-index:1;border-radius:6px;font-size:13px}
+#scene-enlarge{left:20%;bottom:10px;padding:5px 10px;background:#061c28c9;border:1px solid #ffedc651}
+#scene-weather{right:14px;top:50%;transform:translateY(-50%);display:flex;padding:3px;background:#041826bc;border:1px solid #cfdecd64}
+#scene-weather button{padding:7px 12px;border-radius:4px;transition:background-color .14s}
+#scene-weather button[aria-pressed=true]{color:#382508;background:linear-gradient(#ffe1a4,#e7bb6d);font-weight:600}
+#scene-weather button[aria-pressed=false]:hover,#scene-enlarge:hover,#scene-return:hover{background:#1a4350}
+#scene-gallery{max-width:none;max-height:none;inset:0;width:100vw;height:100dvh;margin:0;padding:0;overflow:hidden;background:#0b2331 url('pass.png') center 36%/100% 100% no-repeat;box-shadow:none;border:0;border-radius:0}
+#scene-gallery::backdrop{background:#0b2331;backdrop-filter:none}
+#scene-return{top:22px;right:24px;background:#091d2ccd;border:1px solid #efd8a660;padding:9px 16px;font-size:14px}
+@media(min-aspect-ratio:18/10){#scene-gallery{background-size:100% auto}}
+@media(max-height:750px){#settings-dialog{padding:18px 22px}#settings-dialog .dialog-title,#settings-dialog .settings-footer,#settings-dialog .settings-block p{margin-block:6px 10px}}
+@media(max-width:500px){#scene-card{aspect-ratio:3.4}#scene-weather{top:7px;right:7px;transform:none}#scene-weather button{padding:6px 8px}#scene-enlarge{left:auto;right:7px;bottom:7px;padding:5px 7px}}
 #scene-motion{appearance:none;width:40px;height:22px;cursor:pointer;border-radius:12px;background:#34505d;border:1px solid #809499;display:grid;align-items:center}
 #scene-motion::before{content:'';width:14px;height:14px;margin-left:3px;background:#d7dfdb;border-radius:50%}
 #scene-motion:checked{background:#32696a;border-color:#74b2a7}

@@ -6,7 +6,8 @@ const root=__dirname,appRoot=process.env.JUNQI_QA_ASAR||root;
 const audit=require('./qa-package-binding.cjs').beginPackageBinding();
 const version=JSON.parse(fs.readFileSync(path.join(appRoot,'package.json'),'utf8')).version;
 const directory=path.join(root,'research','qa-landscape-'+randomUUID());
-const output=path.join(root,'analysis/package-qa',version,process.env.JUNQI_QA_ASAR?'landscape-packaged':'landscape-source');
+const output=process.env.JUNQI_QA_ASAR ? path.join(root,'analysis/package-qa',version,'landscape-packaged') :
+  path.join(root,'analysis/package-qa',version,'landscape-source-'+randomUUID());
 fs.mkdirSync(output,{recursive:true});
 exports.run=async({win})=>{
   const wc=win.webContents,run=code=>wc.executeJavaScript(code),delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -62,7 +63,20 @@ exports.run=async({win})=>{
     const [x,y,w,h]=pos[0];
     const region={x:Math.ceil(x+5),y:Math.ceil(y+5),width:Math.floor(w-11),height:Math.floor(h-11)};
     const board=createHash('sha256').update((await wc.capturePage(region)).toBitmap()).digest('hex');
-    return {pos,board,sides:await surface()};
+    const pixels=await wc.capturePage();
+    const {width,height}=pixels.getSize(),strip=Math.floor(.075*width);
+    const edges=[0,width-strip].map(x=>pixels.crop({x,y:Math.floor(height*.13),width:strip,height:Math.floor(height*.72)}).toBitmap());
+    return {pos,board,sides:await surface(),edges};
+  }
+  function movingEdges(a,b){
+    return a.edges.map((first,i)=>{
+      const second=b.edges[i];assert.equal(first.length,second.length);
+      let changed=0;
+      for(let p=0;p<first.length;p+=4)
+        if(Math.max(...[0,1,2].map(j=>Math.abs(first[p+j]-second[p+j])))>=12)changed++;
+      assert.ok(changed>=12,'no visible change on '+(i?'right':'left')+' landscape: '+changed);
+      return changed;
+    });
   }
   const measures=[];
   try{
@@ -79,7 +93,7 @@ exports.run=async({win})=>{
       assert.equal(a.sides.length,2);
       for(let i=0;i<2;i++)assert.notEqual(a.sides[i][0],b.sides[i][0],'static canvas');
       assert.ok(await run("[...document.querySelectorAll('.cell')].every(n=>{const r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})"));
-      measures.push({width:w,height:h,boardSha256:a.board,sides:[a.sides,b.sides]});
+      measures.push({width:w,height:h,boardSha256:a.board,sides:[a.sides,b.sides],changedEdgePixels:movingEdges(a,b)});
       await shot('scene-'+w);
     }
     mark('both side panels animate at four aspect ratios without changing board pixels, 62 positions or hit targets');
@@ -97,6 +111,63 @@ exports.run=async({win})=>{
     await load();assert.equal(await rendered(),true);
     const active=await surface();await delay(330);assert.notDeepEqual(active,await surface());
     mark('both preferences survive real renderer reloads');
+    // The first reload persists the randomly generated opening layout.
+    const beforePreview=await snapshot();
+    await click('#settings-btn');
+    await shot('moon-preview');
+    const preview=selector=>run(`(()=>{const c=document.querySelector(${JSON.stringify(selector)});
+      const bytes=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+      let h=0;for(let i=3;i<bytes.length;i+=20)h=Math.imul(h^bytes[i],16777619);
+      return [c.width,c.height,h];})()`);
+    const moon=await preview('#scene-sample');await delay(380);
+    assert.notDeepEqual(moon,await preview('#scene-sample'));
+    await click('[data-weather="snow"]');
+    assert.equal(await run("document.querySelector('[data-weather=snow]').getAttribute('aria-pressed')"),'true');
+    await shot('snow-preview');
+    assert.deepEqual(await run("[...document.querySelectorAll('[data-weather]')].map(b=>getComputedStyle(b).color)"),
+      ['rgb(255, 246, 220)','rgb(56, 37, 8)']);
+    await click('#scene-enlarge');
+    await wait("document.querySelector('#scene-gallery').open");
+    const survey=await preview('#scene-view'); assert.ok(survey[0]>=900);
+    await shot('winter-panorama');assert.notDeepEqual(survey,await preview('#scene-view'));
+    await key('Escape');
+    await wait("!document.querySelector('#scene-gallery').open && document.querySelector('#settings-dialog').open");
+    assert.equal(await run("document.querySelector('#scene-view').width"),1);
+    await click('#settings-dialog .primary');
+    await load();
+    assert.equal(await run("localStorage.getItem('junqi-landscape-weather')"),'snow');
+    await shot('winter');
+    const white=await frame();await delay(430);const later=await frame();
+    assert.deepEqual(white.pos,later.pos);assert.equal(white.board,later.board);
+    for(let i=0;i<2;i++)assert.notDeepEqual(white.sides[i],later.sides[i]);
+    measures.push({weather:'snow',changedEdgePixels:movingEdges(white,later)});
+    assert.equal(beforePreview,await snapshot());
+    mark('winter and moon previews animate, gallery closes back to settings, snow survives reload without changing any game pixels or data');
+    await click('#settings-btn');await click('[data-weather="moon"]');
+    win.setContentSize(920,730);await delay(250);
+    assert.ok(await run(`['#scene-motion','#scene-enlarge','[data-weather=moon]','[data-weather=snow]','#settings-dialog .primary'].every(s=>{
+      const el=document.querySelector(s),r=el.getBoundingClientRect();
+      return r.top>=0 && r.bottom<=innerHeight && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    })`));
+    await shot('smallest-settings');
+    await click('#scene-enlarge');await shot('moon-panorama');
+    win.setContentSize(1420,755);await delay(260);
+    assert.ok(await run(`(()=>{
+      const r=document.querySelector('#scene-view').getBoundingClientRect();
+      return r.width>=innerWidth-1 && r.height>=innerHeight-1 &&
+        document.elementFromPoint(innerWidth/2,innerHeight/2).closest('#scene-gallery')!==null;
+    })()`));
+    const wide=await preview('#scene-view');await delay(330);
+    assert.notDeepEqual(wide,await preview('#scene-view'));
+    await shot('wide-panorama');
+    await click('#scene-return');
+    await wait("!document.querySelector('#scene-gallery').open && document.querySelector('#settings-dialog').open");
+    win.setContentSize(1040,810);await delay(220);
+    mark('all settings are reachable at minimum size and the panorama fits a wide window after live resize');
+    await click('#settings-dialog .primary');await load();
+    assert.equal(await run("document.querySelector('[data-weather=moon]').getAttribute('aria-pressed')"),'true');
+    await click('#settings-btn');await click('[data-weather="snow"]');await click('#settings-dialog .primary');
+    mark('gallery return button and weather changes retain the chosen landscape');
     await click('#start-btn');
     await wait("document.querySelector('#status-title').textContent==='轮到你行棋'");
     const beforeMove=await frame();

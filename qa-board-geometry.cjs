@@ -19,7 +19,13 @@ exports.run=async({win})=>{
   const attempts=[];
   for(let attempt=0;attempt<4;attempt++){
    if(attempt){
-    win.webContents.setZoomFactor(zoom);win.setContentSize(width,height);
+    win.webContents.setZoomFactor(zoom);
+    // Crossing a monitor boundary can change the native frame's size at a
+    // different DPI. Correct the outer bounds using the measured client size.
+    const prev=attempts.at(-1);
+    if(attempt>=2&&prev.contentSize.every((n,i)=>Math.abs(n-[width,height][i])<64)){
+     win.setSize(prev.bounds.width+width-prev.contentSize[0],prev.bounds.height+height-prev.contentSize[1]);
+    }else win.setContentSize(width,height);
     // A hidden Windows surface may not composite after a zoom change until
     // asked to paint. Still require the renderer's actual CSS viewport below.
     win.webContents.invalidate();await win.webContents.capturePage();await delay(130);
