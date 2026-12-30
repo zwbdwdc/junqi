@@ -1,6 +1,8 @@
 import { TYPES, isCamp, isHQ, isMountain, railEdges, roadEdges, canPlace, randomLayout, legalMoves, validateLayout, createGame, applyMove, makeObservation, revealedEngineerIds } from './engine.js';
 import { createAILayout } from './formations.js';
-import { buildReplay, describeReplay } from './replay.js';
+import { buildReplay } from './replay.js';
+import { evidenceAt, moveAt, pieceEvidence, replayKnowledge, reviewTurns, seenAt } from './replay-review.js';
+import { closestPoint, pointsList, traceList } from './replay-points.js';
 import { captureBattlePieces, playBattleEffect, clearBattleEffect } from './battle-effects.js';
 import { createLearningProfile, sanitizeProfile, learnFromGame } from './learning.js';
 import { createAIContext, sanitizeAIContext, decisionDiagnostics } from './ai-context.js';
@@ -53,7 +55,7 @@ const study=createStudyPanel({
   canOpen:()=>!initializing&&!restoringExperience&&!thinking&&!replay&&(!game||game.result||game.turn==='human'),
   onOpen(){
     previousMessage=[messageText,messageError];
-    if(replay){$('#replay-log').replaceChildren();replay.logButtons=null;replay.logIndex=null;}
+    if(replay)clearReplayRows();
     if(game?.result){$('#battle-log').replaceChildren();delete $('#battle-log').dataset.signature;}
     stopReplay();cancelPointerDrag();closeMarkMenu();selected=reserve=null;
   },
@@ -253,7 +255,34 @@ async function initialize(){
   if(game){message('已恢复上次对局。');if(game.turn==='ai'&&!game.result)startAI();}
 }
 function stopReplay(){clearInterval(replayTimer);replayTimer=null;}
-function leaveReplay(){if(study.active)return;stopReplay();clearBattleEffect($('#board'));replay=null;selected=null;render();message(game?'已回到终局。':'已返回布阵。');}
+function clearReplayRows(){
+  $('#replay-log').replaceChildren();$('#replay-points').replaceChildren();
+  if(replay){replay.logButtons=null;replay.logIndex=null;}
+}
+function leaveReplay(){if(study.active)return;stopReplay();clearReplayRows();clearBattleEffect($('#board'));replay=null;selected=null;render();message(game?'已回到终局。':'已返回布阵。');}
+function replayGuide(){
+  if(!replay?.point)return null;
+  if(replay.hint)return replay.point.choice;
+  return replay.view==='all'?replay.frames[replay.index+1].event:null;
+}
+function showPoint(point){
+  if(!replay||study.active)return;
+  stopReplay();clearBattleEffect($('#board'));
+  replay.hint=false;replay.point=point;replay.trace=null;
+  if(point)replay.index=point.index;
+  render();
+}
+function toggleTrace(i) {
+  if(!replay||study.active||replay.view==='all')return;
+  const p=replay.frames[replay.index].board[i];
+  if(!p||p.side===replay.view||p.id===replay.trace){
+    if(replay.trace)showPoint(null);
+    return;
+  }
+  stopReplay();clearBattleEffect($('#board'));clearReplayRows();
+  replay.point=null;replay.hint=false;replay.trace=p.id;
+  render();
+}
 function findBattle(direction){
   if(!replay)return -1;
   for(let i=replay.index+direction;i>=0&&i<replay.frames.length;i+=direction){
@@ -263,6 +292,7 @@ function findBattle(direction){
 }
 function replayAt(index){
   if(!replay||study.active)return;
+  replay.point=null;replay.hint=false;
   const previous=replay.index, next=Math.max(0,Math.min(replay.frames.length-1,index));
   const event=replay.frames[next].event;
   const pieces=next===previous+1&&event?captureBattlePieces($('#board'),event.from,event.to):null;
@@ -274,11 +304,19 @@ function replayAt(index){
 function enterReplay(replayGame=game,level=difficulty){
   if(!replayGame?.result||game&&!game.result)return;
   closeMarkMenu();
-  try{stopReplay();clearBattleEffect($('#board'));replay={game:replayGame,difficulty:level,frames:buildReplay(replayGame),index:0};selected=null;reserve=null;pointerDrag=null;render();message('方向键逐步查看，空格播放或暂停。');}
+  try{
+    const frames=buildReplay(replayGame),known=replayKnowledge(frames);
+    const review=reviewTurns(replayGame,frames,known);
+    stopReplay();clearBattleEffect($('#board'));clearReplayRows();
+    replay={game:replayGame,difficulty:level,frames,known,review,index:0,view:'all',point:null,hint:false,trace:null};
+    selected=null;reserve=null;pointerDrag=null;
+    render();message('方向键逐步查看，空格播放或暂停。');
+  }
   catch(error){message('复盘无法打开：'+error.message,true);}
 }
 function toggleReplayPlay(){
   if(!replay||study.active)return;
+  replay.point=null;replay.hint=false;
   if(replayTimer)stopReplay();
   else{if(replay.index===replay.frames.length-1)replay.index=0;replayTimer=setInterval(()=>replayAt(replay.index+1),1000);}
   render();
@@ -307,6 +345,9 @@ function render(skipArsenal=false){
   const planning=!study.active&&!replay&&!game, choice=study.active?study.selection:selected;
   const concealed=study.rematch?study.state:!study.active&&!replay?game:null;
   const visible=publicEnemyIds(concealed),notes=markingNotes();
+  const route=study.active?study.reviewGuide:replayGuide();
+  const traced=replay?.trace&&!study.active?board.findIndex(p=>p?.id===replay.trace):-1;
+  if(replay&&!study.active&&traced<0)replay.trace=null;
   const last=study.active?study.state.history.at(-1):replay?frame.event:game?.history?.at(-1);
   document.body.dataset.screen=study.active?'study':replay?'replay':game?game.result?'finished':'play':'setup';
   let targets=[];
@@ -315,24 +356,32 @@ function render(skipArsenal=false){
   if(planning&&reserve)targets=Array.from({length:60},(_,i)=>i).filter(i=>!board[i]&&canPlace(reserve,'human',i));
   const guide=$('#guide');
   guide.replaceChildren();
-  if(study.active&&study.hint!==null&&choice!==null){
-    const points=guideRoute(board,choice,study.hint).map(i=>pos(i).join(',')).join(' ');
+  if(route||study.active&&study.hint!==null&&choice!==null){
+    const points=guideRoute(board,route?.from??choice,route?.to??study.hint).map(i=>pos(i).join(',')).join(' ');
     guide.innerHTML=`<polyline points="${points}"/><polyline points="${points}"/>`;
   }
   for(const cell of document.querySelectorAll('.cell')){
     const i=Number(cell.dataset.index),piece=board[i],placeholder=planning&&i<30&&!isCamp(i);
     cell.className=`cell${isCamp(i)?' camp':''}${isHQ(i)?' hq':''}${isMountain(i)?' mountain':''}${choice===i?' selected':''}${targets.includes(i)?' target':''}${planning&&targets.includes(i)?' placement':''}`;
-    if(last&&(last.from===i||last.to===i))cell.classList.add('last-move',last.from===i?'origin':'arrival');
+    if(route?.from===i||i===traced)cell.classList.add('selected');
+    if(route?.to===i)cell.classList.add('suggested','target');
+    if(!route&&last&&(last.from===i||last.to===i))cell.classList.add('last-move',last.from===i?'origin':'arrival');
     if(study.active&&study.hint===i)cell.classList.add('suggested');
     let text='',hidden=false,enemy=placeholder||piece?.side==='ai';
-    if(placeholder){text='暗';hidden=true;}else if(piece){hidden=!!concealed&&piece.side==='ai'&&!visible.has(piece.id);text=hidden?'暗':TYPES[piece.type].name;}
+    if(placeholder){text='暗';hidden=true;}else if(piece){
+      hidden=!study.active&&replay?!seenAt(piece,replay.view,replay.index,replay.known):
+        !!concealed&&piece.side==='ai'&&!visible.has(piece.id);
+      text=hidden?'暗':TYPES[piece.type].name;
+    }
     cell.innerHTML=piece||placeholder?`<span class="piece${enemy?' enemy':''}${hidden?' covered':''}"><span>${text}</span></span>`:`<span class="station-name">${isCamp(i)?'行营':isHQ(i)?'本营':isMountain(i)?'山界':''}</span>`;
-    const mark=hidden&&piece&&notes[piece.id];
+    const mark=hidden&&piece&&concealed&&notes[piece.id];
     if(mark){const badge=document.createElement('span');badge.className='piece-mark';badge.textContent=TYPES[mark].name+'？';cell.append(badge);}
     cell.setAttribute('aria-label',`${coord(i)} ${piece||placeholder?(enemy?'敌方':'我方')+text:isCamp(i)?'行营':isHQ(i)?'大本营':isMountain(i)?'仅工兵可进入，不能被攻击':'空位'}`);
     if(mark)cell.setAttribute('aria-label',cell.getAttribute('aria-label')+`，我的标记：${TYPES[mark].name}`);
     cell.draggable=false;
     cell.title=`${coord(i)}${isCamp(i)?' · 行营':isHQ(i)?' · 大本营':isMountain(i)?' · 工兵入山受保护':''}`;
+    if(replay&&!study.active&&replay.view!=='all'&&piece&&piece.side!==replay.view)
+      cell.title+=traced===i?' · 结束追踪':' · 查看这枚棋子的线索';
   }
   $('#setup-panel').classList.toggle('hidden',!planning);
   $('#play-panel').classList.toggle('hidden',!game||!!replay||study.active);
@@ -380,8 +429,29 @@ function render(skipArsenal=false){
     if(!replay)renderLog();
   }
   if(replay){
-    $('#phase-label').textContent='明棋复盘';$('#status-title').textContent=replay.index===0?'查看初始布阵':`第 ${replay.index} 步`;
-    $('#status-help').textContent=describeReplay(frame,replay.game.initial,coord);$('#turn-number').textContent=`${replay.index} / ${replay.frames.length-1} 步`;
+    const {view,known,point,review}=replay;
+    const open=view==='all',moves=review[view];
+    if(!open) {
+      $('#enemy-sub').textContent=view==='ai'?'本方棋子':frame.revealedFlags.ai?'军旗已公开':'暗子作战';
+      $('#human-sub').textContent=view==='human'?'本方棋子':frame.revealedFlags.human?'军旗已公开':'暗子作战';
+    }
+    $('#phase-label').textContent=open?'明棋复盘':view==='human'?'我方视角':'电脑视角';
+    $('#status-title').textContent=point?'第 '+(point.index+1)+' 步前':replay.index===0?'查看初始布阵':`第 ${replay.index} 步`;
+    const describe=item=>moveAt(item,replay.game.initial,coord,view,known);
+    const original=point&&open?replay.frames[point.index+1].event:null;
+    $('#status-help').textContent=point ? replay.hint ? point.choice.why :
+      original ? describe(replay.frames[point.index+1]) :
+      (point.side==='human'?'轮到我方。':'轮到电脑。')+(point.choice.from===null?point.choice.why:'可以先想一想，再看提示。') :
+      describe(frame);
+    $('#turn-number').textContent=`${replay.index} / ${replay.frames.length-1} 步`;
+    for(const b of document.querySelectorAll('#replay-view button'))b.setAttribute('aria-pressed',String(b.dataset.view===view));
+    const special=!!point || traced>=0;
+    $('#replay-keys').setAttribute('aria-pressed',String(special));
+    $('#replay-keys').textContent=special?'回到棋谱':'关键手';
+    $('#replay-keys').disabled=!special&&!moves.length;
+    $('#replay-keys').title=special?'显示全部已知记录':moves.length?'跳到关键一步之前':'这个视角下没有可提示的局面';
+    $('#replay-log').classList.toggle('hidden',special);
+    $('#replay-points').classList.toggle('hidden',!special);
     $('#replay-step').textContent=`第 ${replay.index} / ${replay.frames.length-1} 步`;
     $('#replay-range').max=replay.frames.length-1;$('#replay-range').value=replay.index;
     $('#replay-first').disabled=$('#replay-prev').disabled=replay.index===0;
@@ -389,27 +459,44 @@ function render(skipArsenal=false){
     $('#replay-play').textContent=replayTimer?'暂停':'播放';$('#replay-play').disabled=replay.frames.length<2;
     $('#prev-battle').disabled=findBattle(-1)<0;$('#next-battle').disabled=findBattle(1)<0;
     $('#variation-start').disabled=replay.index===replay.frames.length-1&&replay.game.result.reason!=='resign';
-    $('#variation-start').title=$('#variation-start').disabled?'已到终局，请先回退一步':'从这步起，自己试走双方的棋子';
-    renderReplayLog();
+    $('#variation-start').title=$('#variation-start').disabled?'已到终局，请先回退一步':'从当前局面执红方，电脑按新走法应战';
+    if(traced>=0){
+      const trace=pieceEvidence(evidenceAt(replay.game,replay.frames,replay.index,view),traced);
+      $('#status-title').textContent=coord(traced)+' · 棋子线索';
+      $('#status-help').textContent='从 '+coord(trace.origin)+' 出发，移动 '+trace.events.filter(e=>e.attackerId===replay.trace).length+' 次，交战 '+trace.battles+' 次。';
+      traceList($('#replay-points'),trace,{describe:i=>describe(replay.frames[i]),coord,jump:i=>{
+        stopReplay();replayAt(i);
+        $('#replay-points [data-ply="'+i+'"]')?.focus();
+      }});
+    }else if(!point){
+      $('#replay-points').replaceChildren();
+      renderReplayLog();
+    } else {
+      pointsList($('#replay-points'),moves,{index:replay.index,board,coord,original,showHint:replay.hint,
+        choose:p=>{showPoint(p);$('#replay-points .current .point-link')?.focus({preventScroll:true});},
+        toggle:()=>{replay.hint=!replay.hint;render();$('#replay-points .point-toggle')?.focus({preventScroll:true});}});
+    }
   }
   if(initializing){$('#status-title').textContent='正在载入';$('#status-help').textContent='请稍候。';}
 }
 
 function renderReplayLog(){
   const log=$('#replay-log');
-  if(!replay.logButtons){
-    log.replaceChildren();
-    replay.logButtons=replay.frames.map((item,index)=>{
+  const size=replay.view==='all'?replay.frames.length:replay.index+1;
+  const focused=log.contains(document.activeElement);
+  if(!replay.logButtons){log.replaceChildren();replay.logButtons=[];}
+  while(replay.logButtons.length>size)replay.logButtons.pop().parentElement.remove();
+  while(replay.logButtons.length<size){
+      const index=replay.logButtons.length,item=replay.frames[index];
       const li=document.createElement('li'),button=document.createElement('button');
-      button.textContent=`${String(index).padStart(2,'0')}  ${describeReplay(item,replay.game.initial,coord)}`;
+      button.textContent=`${String(index).padStart(2,'0')}  ${moveAt(item,replay.game.initial,coord,replay.view,replay.known)}`;
       button.className='replay-event';button.onclick=()=>{stopReplay();replayAt(index);};
-      li.append(button);log.append(li);return button;
-    });
+      li.append(button);log.append(li);replay.logButtons.push(button);
   }
   // Playback controls can render without changing position. Leave the player's
   // scroll and focus alone in that case, and retain the row nodes across steps.
   if(replay.logIndex===replay.index)return;
-  const focused=log.contains(document.activeElement),previous=replay.logButtons[replay.logIndex],current=replay.logButtons[replay.index];
+  const previous=replay.logButtons[replay.logIndex],current=replay.logButtons[replay.index];
   previous?.classList.remove('current');previous?.removeAttribute('aria-current');
   current.classList.add('current');current.setAttribute('aria-current','step');
   replay.logIndex=replay.index;
@@ -433,6 +520,7 @@ function canSwap(a,b){if(a===b||!setup[a]||b<30)return false;return canPlace(set
 function restriction(type){return type==='flag'?'军旗只能放在大本营。':type==='mine'?'地雷只能放在我方最后两排。':type==='bomb'?'炸弹不能放在最前排；行营内不能布子。':'只能部署在我方空兵站或大本营，行营内不能布子。';}
 function clickCell(i){
   if(study.active){study.click(i);return;}
+  if(replay){toggleTrace(i);return;}
   if(initializing||replay||restoringExperience)return;
   if(!game){
     if(isMountain(i)){message('山界不能用于布阵。开战后，工兵可从周围前线铁路站进入。');return;}
@@ -647,6 +735,16 @@ $('#replay-btn').onclick=()=>enterReplay();$('#replay-exit').onclick=leaveReplay
 $('#replay-first').onclick=()=>{stopReplay();replayAt(0);};$('#replay-prev').onclick=()=>{stopReplay();replayAt(replay.index-1);};
 $('#replay-next').onclick=()=>{stopReplay();replayAt(replay.index+1);};$('#replay-last').onclick=()=>{stopReplay();replayAt(replay.frames.length-1);};
 $('#replay-play').onclick=toggleReplayPlay;$('#replay-range').oninput=event=>{stopReplay();replayAt(Number(event.target.value));};
+for(const b of document.querySelectorAll('#replay-view button'))b.onclick=()=>{
+  if(!replay||study.active||replay.view===b.dataset.view)return;
+  clearReplayRows();replay.view=b.dataset.view;showPoint(null);
+  message(replay.view==='all'?'显示双方棋子，可查看全部棋谱。':'点击暗子，查看当时的身份线索。');
+};
+$('#replay-keys').onclick=()=>{
+  if(!replay||study.active)return;
+  const next=replay.point||replay.trace?null:closestPoint(replay.review[replay.view],replay.index);
+  clearReplayRows();showPoint(next);
+};
 for(const [id,direction] of [['prev-battle',-1],['next-battle',1]])$('#'+id).onclick=()=>{
   const index=findBattle(direction);
   if(index>=0){stopReplay();replayAt(index);}

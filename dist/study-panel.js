@@ -3,6 +3,9 @@ import { EXERCISES } from './exercises.js';
 import { rematchAt, rematchPoints, rematchOpponent, undoRound } from './rematch.js';
 import { extendVariation, makeExercise, exercisePlan, readProgress, saveProgress } from './study.js';
 import { clearBattleEffect, captureBattlePieces, playBattleEffect } from './battle-effects.js';
+import { buildReplay } from './replay.js';
+import { reviewTurns } from './replay-review.js';
+import { closestPoint, pointsList } from './replay-points.js';
 
 const $ = id => document.getElementById(id);
 const sideName = side => side === 'human' ? '红方' : '蓝方';
@@ -17,6 +20,7 @@ function ending(result) {
 export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onClose, getReplay, eventText, closeMarkMenu }) {
   let line = null, selection = null, hint = null, timer = null;
   let source = null, picking = false, failed = false, logState = null;
+  let point=null, showHint=false;
   let marks = Object.create(null);
   const isRetry = () => line?.kind === 'rematch';
   const opponent = rematchOpponent({
@@ -38,6 +42,8 @@ export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onCl
   const waiting = () => timer !== null || opponent.pending;
   const selectable = i => !!line && !picking && !done() && !waiting() && line.state.turn === 'human' && line.state.board[i]?.side === 'human';
   function cancel() {
+    point=null;showHint=false;
+    $('retry-points').replaceChildren();
     opponent.cancel();
     failed = false;
     closeMarkMenu();
@@ -82,18 +88,21 @@ export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onCl
     notify('你执红方。夺取军旗或让蓝方无棋可走即可过关。');
   }
   function beginTurn() {
+    point=null;showHint=false;
+    $('retry-points').replaceChildren();
     picking = failed = false;
     if (line.state.turn === 'ai' && !line.state.result) opponent.ask(line);
     refresh();
     if (!failed) notify('原棋谱不变。右键可标记暗子。');
   }
-  function preview(index) {
+  function preview(index,key=null) {
     if (!source) return;
     try {
       const next = rematchAt(source.game,index,source.difficulty);
       cancel();
       line = next;
       marks = Object.create(null);
+      point=key;
       picking = true;
       refresh();
       notify('只显示当时已知的棋子身份。');
@@ -106,7 +115,7 @@ export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onCl
       const next = rematchAt(game, index ?? points.choice, difficulty);
       onOpen();
       cancel();
-      source = { game, difficulty, origin, ...points };
+      source = { game, difficulty, origin, ...points, choices:null };
       line = next;
       marks = Object.create(null);
       picking = index === null;
@@ -119,6 +128,19 @@ export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onCl
   function adjacentFight(direction) {
     const at = line.base.ply;
     return direction < 0 ? source.fights.findLast(p => p < at) : source.fights.find(p => p > at);
+  }
+  function selectPoint(key){
+    preview(key.index,key);
+    $('retry-points').querySelector('.current .point-link')?.focus({preventScroll:true});
+  }
+  function switchPoints(){
+    if(!picking || !source)return;
+    if(point){point=null;showHint=false;logState=null;refresh();return;}
+    try {
+      source.choices??=reviewTurns(source.game,buildReplay(source.game)).human;
+      if(!source.choices.length){notify('这局没有识别出我方的关键选择，可以用进度条选步。');return;}
+      selectPoint(closestPoint(source.choices,line.base.ply));
+    } catch(error){notify('无法读取关键手，请用进度条选步。',true);}
   }
   function resetLine() {
     if (!isRetry()) return;
@@ -278,6 +300,10 @@ export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onCl
       '已再战 ' + line.cursor + ' 步';
     $('study-note').classList.add('hidden');
     $('retry-picker').classList.toggle('hidden',!picking);
+    $('retry-keys').setAttribute('aria-pressed',String(!!point));
+    $('retry-keys').textContent=point?'回到记录':'关键手';
+    $('retry-points').classList.toggle('hidden',!point);
+    $('study-log').classList.toggle('hidden',!!point);
     $('study-actions').classList.toggle('hidden',picking);
     $('retry-begin').classList.toggle('hidden',!picking);
     $('retry-ai').classList.toggle('hidden',!failed);
@@ -300,11 +326,20 @@ export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onCl
       $('retry-prev-fight').disabled = adjacentFight(-1) === undefined;
       $('retry-next-fight').disabled = adjacentFight(1) === undefined;
     }
-    renderLog();
+    if(point) {
+      $('study-label').textContent='我方关键手';
+      $('study-step').textContent='第 '+(first+1)+' 步前';
+      $('status-help').textContent=showHint||point.choice?.from==null?point.choice.why:'轮到你走。可以直接再战，也可以先看提示。';
+      $('study-log').replaceChildren();logState=null;
+      pointsList($('retry-points'),source.choices,{index:first,board:s.board,coord,showHint,
+        choose:selectPoint,toggle:()=>{showHint=!showHint;refresh();$('retry-points').querySelector('.point-toggle')?.focus({preventScroll:true});}});
+    } else renderLog();
   }
   function render() {
     if (!line) return;
     if (isRetry()) return renderRetry();
+    $('study-log').classList.remove('hidden');
+    $('retry-points').classList.add('hidden');
     const last = line.state.result, won = last?.winner === 'human';
     $('status-title').classList.remove('thinking');
     for (const name of ['retry-picker','retry-begin','retry-ai','study-forward']) $(name).classList.add('hidden');
@@ -344,6 +379,7 @@ export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onCl
     $('retry-'+id+'-fight').onclick = () => { if (picking) preview(adjacentFight(dir)); };
   }
   $('retry-begin').onclick = () => { if (picking) beginTurn(); };
+  $('retry-keys').onclick = switchPoints;
   $('retry-ai').onclick = () => { if (failed && isRetry()) beginTurn(); };
   $('study-hint').onclick = help;
   $('study-next').onclick = () => { if (isPuzzle() && line.state.result?.winner === 'human' && line.index + 1 < EXERCISES.length) startPuzzle(line.index + 1); };
@@ -351,6 +387,7 @@ export function createStudyPanel({ coord, refresh, notify, canOpen, onOpen, onCl
   return {
     get active() { return !!line; }, get state() { return line?.state; },
     get selection() { return selection; }, get hint() { return hint; },
+    get reviewGuide() { return picking && showHint ? point?.choice : null; },
     selectable, click, render, startRematch,
     get rematch() { return isRetry(); },
     get interactive() { return isRetry() && !picking && !done(); },

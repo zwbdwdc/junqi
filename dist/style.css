@@ -91,8 +91,9 @@ main{height:calc(100dvh - var(--head));display:grid;grid-template-columns:minmax
 .piece.enemy{color:#ffedc5;background:linear-gradient(155deg,#315764,#1d4352 66%,#163845);border-color:#133643;
   text-shadow:0 1px #071c2a;box-shadow:inset 0 .33cqw .36cqw #60909a9c,inset 0 -.38cqw .48cqw #0b2737,0 .48cqw #0e252a,0 .67cqw .85cqw #3f200c70}
 .piece.enemy::before{border-color:#d6bc8175}
-.piece.enemy.covered>span{opacity:0}
-.piece.enemy.covered::after{
+.piece.covered>span{opacity:0}
+.piece.covered:not(.enemy)::after{filter:brightness(.53) sepia(1) saturate(4) hue-rotate(322deg)}
+.piece.covered::after{
   content:"";position:absolute;inset:10% 11%;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 78 33' fill='none' stroke='%23ebcb8f' stroke-width='1.1'%3E%3Cpath d='M39 2 53 16.5 39 31 25 16.5ZM28 11l-5 5.5 5 5.5m22 0 5-5.5-5-5.5M5 16.5h15m38 0h15M12 13h7m40 0h7M12 20h7m40 0h7' opacity='.7'/%3E%3Cpath d='M39 7l2.65 6.4 6.8.6-5.2 4.5 1.6 6.6-5.85-3.6-5.85 3.6 1.6-6.6-5.2-4.5 6.8-.6z' fill='%23e8c484' stroke='none'/%3E%3C/svg%3E") center/contain no-repeat;opacity:.95
 }
 .cell:has(.piece-mark) .piece.covered::after{visibility:hidden}
@@ -199,6 +200,43 @@ h3{font-size:15px;font-weight:600;letter-spacing:.04em;color:var(--paper)}
 button.replay-event:hover{background:#284749}
 .replay-event.current{color:#ffdb93;background:#79643838;box-shadow:inset 3px 0 0 #d6ad60}
 .replay-event:focus-visible{outline-offset:-2px}
+
+.replay-heading{gap:5px}
+#replay-view{display:flex;padding:2px;border-radius:6px;background:#051d277a;box-shadow:inset 0 0 0 1px #c4cdb023}
+#replay-view button{font-size:13px;color:var(--dim);border-radius:5px;padding:5px clamp(7px,1vw,14px)}
+#replay-view button:hover{color:#fbf4da}
+#replay-view [aria-pressed=true]{color:#ffe2a6;background:#4c4938;box-shadow:inset 0 0 0 1px #c09d5a60}
+#replay-step{white-space:nowrap;font-variant-numeric:tabular-nums}
+.jump-row .quiet,#retry-picker .button-row .quiet{padding:6px 0;font-size:13px}
+.key-switch:not(:disabled){color:#f5d695}
+.quiet.key-switch[aria-pressed=true]{background:#c7a15222;box-shadow:inset 0 0 0 1px #dab86d55}
+.key-list{scrollbar-gutter:stable;padding-right:4px}
+.key-list .key-event{display:block;padding:0;border-bottom:1px solid #d0e5e117;border-radius:4px}
+.key-event.current{background:#c5a45e18;box-shadow:inset 3px 0 #e0bc76}
+.point-link{display:flex;width:100%;text-align:left;align-items:center;gap:10px;line-height:1.6;padding:10px;color:#dce8e5}
+.point-link:hover{background:#91bdbf14}
+.point-link[aria-current]{color:#ffe0a2}
+.point-link span{min-width:4.6em;color:#a7c0c3;font-variant-numeric:tabular-nums;font-size:12px}
+.point-link strong{font-size:14px;font-weight:500}
+.point-link small{margin-left:auto;color:#a5d4e8;font-size:12px}
+.key-event[data-side=human] .point-link small{color:#ffac8e}
+.point-detail{display:flex;gap:5px;align-items:center;justify-content:space-between;padding:0 9px 9px 10px;min-height:29px;color:#dbe6df;font-size:13px}
+.key-event.current .point-link{padding-bottom:3px}
+.point-toggle{padding:4px 8px;color:#ffe2a6;background:#152a30a8;box-shadow:inset 0 0 0 1px #d4b47061}
+.point-link:focus-visible,.point-toggle:focus-visible{outline-offset:-2px}
+#replay-view button,.key-switch{transition:none}
+.key-list li.trace-head,.key-list li:has(.replay-event){display:block;padding:0}
+.key-list li.trace-head{padding:5px 5px 11px}
+.trace-head h4{margin:0 0 7px;color:#edcf93;font-size:13px;font-weight:500}
+.possible-ranks{display:flex;flex-wrap:wrap;gap:5px}
+.possible-ranks span{font:600 14px var(--brush);padding:5px 8px;border:1px solid #b6d3c93b;border-radius:4px;background:#37606559;color:#f3e8cc}
+@media(max-height:740px),(max-width:970px){
+  #replay-view button{font-size:12px;padding:4px 8px}
+  .jump-row .quiet,#retry-picker .button-row .quiet{padding:5px 0;font-size:12px}
+  .point-link{padding:7px 9px;gap:6px}
+  .point-link strong,.point-detail,.point-toggle{font-size:12px}
+  .point-detail{padding:0 7px 6px 9px}
+}
 
 #study-note{padding-bottom:.85em;border-bottom:1px solid var(--line)}
 #study-panel .button-row button{font-size:13px;gap:3px;padding:9px 2px}

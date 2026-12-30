@@ -78,7 +78,14 @@
         <button class="primary hidden" id="again-btn">再来一局</button>
       </section>
       <section class="control-panel hidden" id="replay-panel">
-        <div class="panel-heading"><h3>棋谱</h3><span id="replay-step"></span></div>
+        <div class="panel-heading replay-heading">
+          <div id="replay-view" role="group" aria-label="复盘视角">
+            <button type="button" data-view="all" aria-pressed="true" title="查看双方棋子">明棋</button>
+            <button type="button" data-view="human" aria-pressed="false" title="只看我方当时知道的棋子">我方</button>
+            <button type="button" data-view="ai" aria-pressed="false" title="只看电脑当时知道的棋子">电脑</button>
+          </div>
+          <span id="replay-step"></span>
+        </div>
         <input id="replay-range" type="range" min="0" max="0" value="0" aria-label="复盘步数">
         <div class="replay-controls">
           <button class="secondary" id="replay-first" title="初始布阵">初始</button>
@@ -87,8 +94,13 @@
           <button class="secondary" id="replay-next" aria-label="下一步">→</button>
           <button class="secondary" id="replay-last" title="终局">终局</button>
         </div>
-        <div class="button-row jump-row"><button id="prev-battle" class="quiet">上次交战</button><button id="next-battle" class="quiet">下次交战</button></div>
+        <div class="button-row jump-row">
+          <button id="prev-battle" class="quiet">上次交战</button>
+          <button id="replay-keys" class="quiet key-switch" aria-pressed="false" aria-controls="replay-points">关键手</button>
+          <button id="next-battle" class="quiet">下次交战</button>
+        </div>
         <ol id="replay-log" class="battle-log replay-log"></ol>
+        <ol id="replay-points" class="battle-log key-list hidden" aria-label="复盘关键手"></ol>
         <button class="primary" id="variation-start" data-icon="branch">从这里再战</button>
         <div class="button-row"><button class="secondary" id="replay-exit">退出复盘</button><button class="secondary" id="replay-again">再来一局</button></div>
       </section>
@@ -103,10 +115,12 @@
           </div>
           <div class="button-row">
             <button class="quiet" id="retry-prev-fight">上次交战前</button>
+            <button class="quiet key-switch" id="retry-keys" aria-pressed="false" aria-controls="retry-points">关键手</button>
             <button class="quiet" id="retry-next-fight">下次交战前</button>
           </div>
         </div>
         <ol id="study-log" class="battle-log replay-log"></ol>
+        <ol id="retry-points" class="battle-log key-list hidden" aria-label="再战关键手"></ol>
         <button id="retry-begin" class="primary hidden" data-icon="branch">从这里再战</button>
         <button id="retry-ai" class="primary hidden">重试电脑应手</button>
         <div class="button-row" id="study-actions">

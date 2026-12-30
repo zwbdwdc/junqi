@@ -6,8 +6,8 @@ Windows 离线两人暗棋游戏，可自行布阵，与职业或地狱难度的
 
 [最新版下载](https://github.com/zwbdwdc/junqi/releases/latest)
 
-- **首次使用或清理过运行缓存**　建议下载 `junqi-4.2.0-windows-x64.zip`，全部解压后打开文件夹内的 `军棋4.2.0.exe`。运行时请保留同目录的其他文件。
-- **从 4.1.1 升级**　退出旧版，下载并打开单文件版 `军棋4.2.0.exe`。GitHub 保存附件时会把文件名简化为 `4.2.0.exe`。
+- **首次使用或清理过运行缓存**　建议下载 `junqi-4.3.0-windows-x64.zip`，全部解压后打开文件夹内的 `军棋4.3.0.exe`。运行时请保留同目录的其他文件。
+- **从 4.2.0 升级**　退出旧版，下载并打开单文件版 `军棋4.3.0.exe`。GitHub 保存附件时会把文件名简化为 `4.3.0.exe`。
 
 两种方式都能读取原有存档。游戏离线运行，无需登录。若单文件版首次解压时出现 DLL 防护提示，请使用完整 ZIP，无需关闭防护。
 
@@ -16,6 +16,14 @@ Windows 离线两人暗棋游戏，可自行布阵，与职业或地狱难度的
 ## 使用与许可
 
 本项目公开供阅读源码、下载并运行官方发布的游戏，暂未采用 MIT、GPL 等开源许可证。对项目原创内容的修改、再发布和商业利用，未另行授予许可。GitHub 平台条款及适用法律另有规定的从其规定，第三方依赖仍遵循各自许可证。
+
+## 4.3.0
+
+复盘时点“我方”或“电脑”，就能看到这一方当时掌握的线索。点一枚暗子，沿着进度条追踪它从哪里来、和谁交过手、还可能是什么棋。退回前几步，后来才知道的身份也会重新藏起来。点“明棋”可看双方布阵。
+
+点“关键手”，棋盘会停在落子之前。部分局面可以在明棋复盘里点“换一招”，看看能否先撤进行营，或提前堵住军旗前的路。想自己试试，在终局或历史棋谱里直接选“暗棋再战” → “关键手”，不用先看底牌。你可以直接走，也能点“看提示”。电脑按原难度重新应手，原棋谱和实战记录不变。
+
+![从我方视角追踪一枚暗子的走法和可能身份](docs/replay-trace.png)
 
 ## 4.2.0
 
@@ -55,9 +63,9 @@ Windows 离线两人暗棋游戏，可自行布阵，与职业或地狱难度的
 - 战场记录保留整局走法，点“只看交战”可按原步数查看交战。存档、阵型、标记和长期经验保存在本机。
 - 另有九关明棋残局挑战，每关限红方两至四手。夺旗或使蓝方无棋可走即可过关。可看提示、退一步或重来，通关记录不计入实战。
 
-地狱难度每步约 5 秒，职业约 0.9 秒。本次调整了动态背景和预览，采用 4.1.1 的对局算法。
+地狱难度每步约 5 秒，职业约 0.9 秒。4.3.0 沿用 4.2.0 的对局算法。
 
-通过 339 项单元测试和 20 组实际游戏包集成检查。详见[验证摘要](docs/validation-v4.2.0.json)。
+通过 351 项单元测试和 21 组实际游戏包集成检查。详见[验证摘要](docs/validation-v4.3.0.json)。
 
 ## 本地开发
 
@@ -82,8 +90,8 @@ node --test tests/*.test.mjs
 pnpm package
 ```
 
-构建产物默认位于 `release/军棋暗战-便携版.exe`。发布时使用程序真实版本命名，例如 `军棋4.2.0.exe`。
+构建产物默认位于 `release/军棋暗战-便携版.exe`。发布时使用程序真实版本命名，例如 `军棋4.3.0.exe`。
 
 `dist/` 是可编辑的运行源码。`main.cjs` 与 `preload.cjs` 提供桌面入口和存档接口。`tests/fixtures/` 是必要的匿名回归局面。
 
-仓库还保留了单测依赖的自对弈与验证工具，使用方式见 [自对弈说明](benchmarks/README.md)。残局与暗棋再战检查可运行 `node_modules/electron/dist/electron.exe qa-study.cjs`，动态背景检查使用 `qa-landscape.cjs`。复盘交互检查可运行 `node_modules/electron/dist/electron.exe qa-replay-controls.cjs`，随机先手检查使用 `qa-first-turn.cjs`，启动恢复检查使用 `qa-startup-restore.cjs`，历史棋谱请求检查使用 `qa-history-requests.cjs`，拖拽取消检查使用 `qa-drag-cancel.cjs`，归档恢复检查使用 `qa-archive-recovery.cjs`，布阵撤销与重做检查使用 `qa-setup-history.cjs`，均使用隔离资料目录。完整本机发布流程依赖未上传的历史证据目录，不能直接运行 `finalize-update.mjs` 来重建那些报告。新的棋力评估需单独冻结版本并保留失败、和棋和未完局，不能把软件测试通过当作棋力达标。
+仓库还保留了单测依赖的自对弈与验证工具，使用方式见 [自对弈说明](benchmarks/README.md)。残局与暗棋再战检查可运行 `node_modules/electron/dist/electron.exe qa-study.cjs`，动态背景检查使用 `qa-landscape.cjs`。复盘视角、追踪与再战检查使用 `qa-review.cjs`，复盘交互检查可运行 `node_modules/electron/dist/electron.exe qa-replay-controls.cjs`，随机先手检查使用 `qa-first-turn.cjs`，启动恢复检查使用 `qa-startup-restore.cjs`，历史棋谱请求检查使用 `qa-history-requests.cjs`，拖拽取消检查使用 `qa-drag-cancel.cjs`，归档恢复检查使用 `qa-archive-recovery.cjs`，布阵撤销与重做检查使用 `qa-setup-history.cjs`，均使用隔离资料目录。完整本机发布流程依赖未上传的历史证据目录，不能直接运行 `finalize-update.mjs` 来重建那些报告。新的棋力评估需单独冻结版本并保留失败、和棋和未完局，不能把软件测试通过当作棋力达标。
